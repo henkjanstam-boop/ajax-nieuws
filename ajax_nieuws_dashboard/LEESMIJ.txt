@@ -1,3 +1,21 @@
+AJAX NIEUWS DASHBOARD V6.14
+
+Nieuw in V6.14:
+- Nieuwe pagina UEFA Conference League met de volledige ranglijst van 36 clubs.
+- Conference League-stand wordt opgehaald van UEFA.com; Ajax wordt rood uitgelicht.
+- De Eredivisiepagina heeft nu twee tabbladen: Stand en Programma.
+- Volledig Eredivisieprogramma wordt opgehaald via de officiële KNVB-programmapagina.
+- Alle clubs worden getoond; met een filter kan alleen het Ajax-programma worden weergegeven.
+- Wedstrijden zijn per speeldatum gegroepeerd en Ajax-wedstrijden zijn rood gemarkeerd.
+- Bestaande nieuws-, Ajax-wedstrijden-, selectie- en transferonderdelen zijn behouden.
+
+Databronnen:
+- Eredivisieprogramma: https://www.knvb.nl/competities/eredivisie/programma
+- Conference League-stand: https://www.uefa.com/uefaconferenceleague/standings/
+- Eredivisie-stand: https://eredivisie.nl/competitie/stand/
+
+Let op: KNVB-aanvangstijden kunnen gedurende het seizoen wijzigen. De website haalt het actuele programma opnieuw op wanneer het onderdeel wordt geopend.
+
 AJAX NIEUWS V6.11
 
 - Stand: G/V wordt nu berekend uit GS, W en punten; hierdoor kan de bronvolgorde ze niet meer omwisselen.

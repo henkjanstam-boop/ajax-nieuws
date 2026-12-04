@@ -6,6 +6,7 @@ import json, re, html as htmlmod, os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from datetime import date
+from calendar import month_name
 
 BASE=os.path.dirname(os.path.abspath(__file__))
 HEADLINER="https://ajax.headliner.nl/"
@@ -151,6 +152,109 @@ def fetch_matches():
         out.append({"date":d.isoformat(),"time":"" if tm.lower().startswith("n.") else tm,"home":home,"away":away,"competition":comp})
     out.sort(key=lambda x:(x["date"],x["time"] or "99:99"))
     return out[:12]
+
+# Officiële competitiesites als bron voor het volledige programma en de Europese stand.
+KNVB_PROGRAM="https://www.knvb.nl/competities/eredivisie/programma"
+UEFA_CONFERENCE_STAND="https://www.uefa.com/uefaconferenceleague/standings/"
+
+EREDIVISIE_CLUBS=[
+    "ADO Den Haag","Ajax","AZ","Excelsior Rotterdam","Excelsior","FC Groningen",
+    "FC Twente","FC Utrecht","Feyenoord","Fortuna Sittard","Go Ahead Eagles",
+    "N.E.C.","PEC Zwolle","PSV","SC Cambuur","sc Heerenveen","Sparta Rotterdam",
+    "Telstar","Willem II"
+]
+
+class TextCollector(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.parts=[]
+    def handle_data(self,data):
+        if data and data.strip(): self.parts.append(data.strip())
+    def handle_starttag(self,tag,attrs):
+        if tag in ("br","p","div","li","h1","h2","h3","h4","tr"):
+            self.parts.append(" ")
+
+class TableRowCollector(HTMLParser):
+    """Collect native table rows and ARIA rows used by UEFA's standings page."""
+    def __init__(self):
+        super().__init__(); self.rows=[]; self.current=None; self.row_tag=None
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if self.current is None and (tag.lower()=="tr" or a.get("role")=="row"):
+            self.current=[]; self.row_tag=tag.lower()
+    def handle_data(self,data):
+        if self.current is not None and data.strip(): self.current.append(data.strip())
+    def handle_endtag(self,tag):
+        if self.current is not None and tag.lower()==self.row_tag:
+            self.rows.append(" ".join(self.current)); self.current=None; self.row_tag=None
+
+
+def fetch_eredivisie_program():
+    page=fetch_html(KNVB_PROGRAM,25)
+    collector=TextCollector(); collector.feed(page)
+    text=re.sub(r'\s+',' ',htmlmod.unescape(' '.join(collector.parts)))
+    # Date headings are published in Dutch by the KNVB. Keep all future fixtures;
+    # past results are not part of this programme page.
+    months="januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december"
+    date_re=re.compile(r'(?i)(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+\d{1,2}\s+(?:'+months+r')\s+\d{4}')
+    date_hits=list(date_re.finditer(text))
+    if not date_hits:
+        raise ValueError("Geen datumblokken gevonden op de KNVB-programmapagina")
+    clubs=sorted(set(EREDIVISIE_CLUBS),key=len,reverse=True)
+    team_alt='(?:'+'|'.join(re.escape(x) for x in clubs)+')'
+    # On the KNVB page each fixture is rendered as home club, kick-off, away club.
+    fixture_re=re.compile(r'('+team_alt+r')\s+(?:Image\s*)?(\d{1,2}:\d{2})\s+(?:Image\s*)?('+team_alt+r')',re.I)
+    out=[]; seen=set()
+    for i,hit in enumerate(date_hits):
+        date_label=hit.group(0)
+        chunk=text[hit.end():date_hits[i+1].start() if i+1<len(date_hits) else len(text)]
+        dm=re.search(r'(\d{1,2})\s+(januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december)\s+(\d{4})',date_label,re.I)
+        if not dm: continue
+        d=date(int(dm.group(3)),{"januari":1,"februari":2,"maart":3,"april":4,"mei":5,"juni":6,"juli":7,"augustus":8,"september":9,"oktober":10,"november":11,"december":12}[dm.group(2).lower()],int(dm.group(1)))
+        for m in fixture_re.finditer(chunk):
+            home,tm,away=m.groups()
+            # Canonicalize the short name used by the current KNVB programme.
+            if home.lower()=="excelsior": home="Excelsior Rotterdam"
+            if away.lower()=="excelsior": away="Excelsior Rotterdam"
+            key=(d.isoformat(),home,away)
+            if key in seen: continue
+            seen.add(key)
+            out.append({"date":d.isoformat(),"time":tm,"home":home,"away":away,"competition":"Eredivisie","ajax":home.lower()=="ajax" or away.lower()=="ajax"})
+    out.sort(key=lambda x:(x["date"],x["time"],x["home"]))
+    if not out:
+        raise ValueError("Geen Eredivisie-wedstrijden herkend op de KNVB-programmapagina")
+    return out
+
+
+def _parse_uefa_row(raw):
+    raw=re.sub(r'\s+',' ',raw).strip()
+    # Rank, team, played, won, drawn, lost, goals for, goals against, goal diff, points.
+    m=re.match(r'^([1-9]|[12]\d|3[0-6])\s+(.+?)\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,3})\s+(\d{1,3})\s+([+\-]?\d{1,3})\s+(\d{1,3})(?:\s+([WDL](?:\s+[WDL]){0,4}))?$',raw,re.I)
+    if not m: return None
+    pos,team,played,won,drawn,lost,gf,ga,gd,points,form=m.groups()
+    team=re.sub(r'\s+(?:Image|Logo)$','',team).strip()
+    return {"pos":int(pos),"club":team,"played":int(played),"w":int(won),"d":int(drawn),"l":int(lost),"gf":int(gf),"ga":int(ga),"gd":int(gd),"pts":int(points),"form":(form or "").replace(" ","")}
+
+
+def fetch_conference_stand():
+    page=fetch_html(UEFA_CONFERENCE_STAND,25)
+    parser=TableRowCollector(); parser.feed(page)
+    rows=[]
+    for raw in parser.rows:
+        item=_parse_uefa_row(raw)
+        if item: rows.append(item)
+    # Some UEFA page releases use nested divs instead of native table rows.
+    if len(rows)<30:
+        text_parser=TextCollector(); text_parser.feed(page)
+        flat=re.sub(r'\s+',' ',' '.join(text_parser.parts))
+        # Try a sequence-oriented parse on the flattened accessible text.
+        pat=re.compile(r'(?<!\d)([1-9]|[12]\d|3[0-6])\s+(.{2,65}?)\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,3})\s+(\d{1,3})\s+([+\-]?\d{1,3})\s+(\d{1,3})(?:\s+([WDL](?:\s+[WDL]){0,4}))?(?=\s+(?:[1-9]|[12]\d|3[0-6])\s+|$)',re.I)
+        for m in pat.finditer(flat):
+            item=_parse_uefa_row(' '.join(m.groups()[:10])+((' '+m.group(11)) if m.group(11) else ''))
+            if item and item["pos"] not in {x["pos"] for x in rows}: rows.append(item)
+    rows.sort(key=lambda x:x["pos"])
+    if len(rows)<30:
+        raise ValueError("De volledige Conference League-ranglijst kon niet betrouwbaar uit UEFA.com worden gelezen")
+    return rows[:36]
 
 EREDIVISIE_STAND="https://eredivisie.nl/competitie/stand/"
 
@@ -636,6 +740,12 @@ class H(BaseHTTPRequestHandler):
                 if not stand:
                     return self.send_json({"stand":[],"error":"De actuele Eredivisie-stand kon niet worden uitgelezen."},502)
                 return self.send_json({"stand":stand})
+            if p=="/api/eredivisie-program":
+                matches=fetch_eredivisie_program()
+                return self.send_json({"matches":matches,"source":"KNVB"})
+            if p=="/api/conference-stand":
+                stand=fetch_conference_stand()
+                return self.send_json({"stand":stand,"source":"UEFA"})
             if p=="/api/matches":
                 matches=fetch_matches()
                 if not matches:
@@ -652,6 +762,8 @@ class H(BaseHTTPRequestHandler):
             if p=="/api/squad": return self.send_json({"players":[],"error":str(e)},500)
             if p=="/api/stand": return self.send_json({"stand":[],"error":str(e)},500)
             if p=="/api/matches": return self.send_json({"matches":[],"error":str(e)},500)
+            if p=="/api/eredivisie-program": return self.send_json({"matches":[],"error":str(e)},500)
+            if p=="/api/conference-stand": return self.send_json({"stand":[],"error":str(e)},500)
             self.send_response(500); self.end_headers()
     def log_message(self,*args): pass
 

@@ -12,6 +12,25 @@
 .match-card .teams{font-size:21px;font-weight:800}
 .match-card .comp{text-align:right;color:#c7ced3;font-size:15px}
 .match-card .time-small{color:#f0f2f4;font-size:16px;margin-top:5px}
+.match-card.ajax{border-color:rgba(227,6,19,.65);background:linear-gradient(90deg,rgba(227,6,19,.20),rgba(9,16,21,.96) 58%)}
+.match-card.ajax .teams{color:#fff}
+.program-controls{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:18px;margin:4px 0 16px;padding:15px 18px;border:1px solid #34434d;border-radius:14px;background:linear-gradient(90deg,#0b1217,#091015)}
+.program-controls b{display:block;font-size:17px;letter-spacing:.7px}
+.program-controls span{display:block;margin-top:4px;color:#9da7af;font-size:13px}
+.program-filters{display:flex;gap:8px;flex-wrap:wrap}
+.program-filter{border:1px solid #46545e;border-radius:9px;padding:9px 13px;background:#111a20;color:#dce1e5;font-weight:800;font-size:11px;cursor:pointer}
+ .program-filter.active{border-color:#e30613;background:#a9000e;color:#fff}
+/* V6.15.1: Eredivisie-tabs in dezelfde stijl als de wedstrijdfilters */
+.competition-tabs{position:relative;z-index:2;display:flex;align-items:center;gap:8px;margin:-6px 0 12px}
+.competition-tab{border:1px solid #46545e;border-radius:9px;padding:9px 13px;background:#111a20;color:#dce1e5;font-weight:800;font-size:11px;letter-spacing:.35px;cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.competition-tab:hover{border-color:#74838d;background:#172229}
+.competition-tab.active{border-color:#e30613;background:#a9000e;color:#fff}
+.program-round-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:20px 0 9px;padding:0 4px;color:#ff263a;font-size:13px;font-weight:900;letter-spacing:1px}
+.program-round-heading b{color:#aeb8bf;font-size:12px;letter-spacing:0;font-weight:700;text-align:right}
+.program-match .teams{display:flex;align-items:center;gap:12px}
+.program-vs{color:#ff263a;font-weight:700}
+@media(max-width:850px){.program-controls{align-items:flex-start;flex-direction:column}.match-card{grid-template-columns:130px 1fr;gap:8px;padding:12px 15px}.match-card .comp{grid-column:2;text-align:left}.match-card .teams{font-size:17px;flex-wrap:wrap}}
+
 
 .stand-legend{position:relative;z-index:2;display:flex;flex-wrap:wrap;gap:12px 22px;margin:-5px 0 14px;color:#aeb9c0;font-size:12px;font-weight:750}
 .stand-legend span{display:flex;align-items:center;gap:7px}.lg{width:9px;height:9px;border-radius:2px;display:inline-block}
@@ -278,13 +297,13 @@
   </div>
   <div id="eredivisieProgramPanel" style="display:none">
     <div class="program-controls">
-      <div><b>VOLLEDIG PROGRAMMA</b><span id="programCount">Wedstrijden laden…</span></div>
+      <div><b>KOMENDE 2 SPEELRONDES</b><span id="programCount">Wedstrijden laden…</span></div>
       <div class="program-filters">
         <button class="program-filter active" id="filterAllMatches" onclick="setProgramFilter('all')">ALLE CLUBS</button>
         <button class="program-filter" id="filterAjaxMatches" onclick="setProgramFilter('ajax')">ALLEEN AJAX</button>
       </div>
     </div>
-    <div id="eredivisieProgramRows" class="program-list"></div>
+    <div id="eredivisieProgramRows" class="match-list program-list"></div>
     <div id="eredivisieProgramError"></div>
     <footer class="footer"><span class="refresh">⟳</span><span>Bron: KNVB · aanvangstijden kunnen wijzigen</span><span>|</span><span>Ajax-wedstrijden rood uitgelicht</span></footer>
   </div>
@@ -477,15 +496,35 @@ function setProgramFilter(filter){
 }
 function renderEredivisieProgram(){
   const rows=document.getElementById("eredivisieProgramRows");
-  const matches=programMatches.filter(x=>programFilter==="all"||x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away));
-  document.getElementById("programCount").textContent=matches.length+" wedstrijden";
-  let current="";
-  rows.innerHTML=matches.map(x=>{
-    const date=fmtMatchDate(x.date),head=date!==current?(current=date,`<div class="program-date">${esc(date)}</div>`):"";
-    return head+`<div class="program-match ${x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away)?"ajax":""}">
-      <div class="program-time">${esc(x.time||"N.T.B.")}</div><div class="program-home">${esc(x.home)}</div><div class="program-score">–</div><div class="program-away">${esc(x.away)}</div>
-    </div>`;
-  }).join("")||'<div class="tm-empty">Geen wedstrijden gevonden voor deze selectie.</div>';
+  const all=programMatches.filter(x=>x.date && new Date(x.date+"T23:59:00")>=new Date());
+  // De KNVB-feed levert geen expliciet speelronde-nummer. Wedstrijden die binnen
+  // hetzelfde speelslot vallen (maximaal drie dagen tussen wedstrijddagen) groeperen we samen.
+  const rounds=[];
+  all.forEach(match=>{
+    const day=match.date;
+    let round=rounds[rounds.length-1];
+    const previous=round?.dates[round.dates.length-1];
+    const gap=previous?(new Date(day+"T12:00:00")-new Date(previous+"T12:00:00"))/86400000:0;
+    if(!round || gap>3){round={dates:[],matches:[]};rounds.push(round);}
+    if(!round.dates.includes(day))round.dates.push(day);
+    round.matches.push(match);
+  });
+  const upcoming=rounds.slice(0,2);
+  const matches=upcoming.flatMap(r=>r.matches).filter(x=>programFilter==="all"||x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away));
+  document.getElementById("programCount").textContent=matches.length+" wedstrijden · "+upcoming.length+" speelrondes";
+  rows.innerHTML=upcoming.map((round,index)=>{
+    const roundMatches=round.matches.filter(x=>programFilter==="all"||x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away));
+    if(!roundMatches.length)return "";
+    const first=fmtMatchDate(round.dates[0]);
+    const last=round.dates.length>1?fmtMatchDate(round.dates[round.dates.length-1]):"";
+    const label=round.dates.length>1?first+" – "+last:first;
+    return `<div class="program-round-heading"><span>SPEELRONDE ${index+1}</span><b>${esc(label)}</b></div>`+
+      roundMatches.map(x=>`<div class="match-card program-match ${x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away)?"ajax":""}">
+        <div class="md">${esc(fmtMatchDate(x.date))}<div class="time-small">${esc(x.time||"N.T.B.")}</div></div>
+        <div class="teams"><span>${esc(x.home)}</span><span class="program-vs">–</span><span>${esc(x.away)}</span></div>
+        <div class="comp">EREDIVISIE</div>
+      </div>`).join("");
+  }).join("")||'<div class="tm-empty">Geen wedstrijden gevonden voor de komende twee speelrondes.</div>';
 }
 async function loadEredivisieProgram(){
   const err=document.getElementById("eredivisieProgramError");err.innerHTML="";

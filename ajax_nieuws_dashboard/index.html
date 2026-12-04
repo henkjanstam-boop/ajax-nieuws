@@ -518,7 +518,7 @@ function renderEredivisieProgram(){
     const first=fmtMatchDate(round.dates[0]);
     const last=round.dates.length>1?fmtMatchDate(round.dates[round.dates.length-1]):"";
     const label=round.dates.length>1?first+" – "+last:first;
-    return `<div class="program-round-heading"><span>SPEELRONDE ${index+1}</span><b>${esc(label)}</b></div>`+
+    return `<div class="program-round-heading"><span>SPEELRONDE</span><b>${esc(label)}</b></div>`+
       roundMatches.map(x=>`<div class="match-card program-match ${x.ajax||/^ajax$/i.test(x.home)||/^ajax$/i.test(x.away)?"ajax":""}">
         <div class="md">${esc(fmtMatchDate(x.date))}<div class="time-small">${esc(x.time||"N.T.B.")}</div></div>
         <div class="teams"><span>${esc(x.home)}</span><span class="program-vs">–</span><span>${esc(x.away)}</span></div>

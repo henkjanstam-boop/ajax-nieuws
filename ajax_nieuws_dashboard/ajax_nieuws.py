@@ -2,7 +2,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, urljoin
 from urllib.request import Request, urlopen
-import json, re, html as htmlmod, os
+import json, re, html as htmlmod, os, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from datetime import date
@@ -156,6 +156,8 @@ def fetch_matches():
 # Officiële competitiesites als bron voor het volledige programma en de Europese stand.
 KNVB_PROGRAM="https://www.knvb.nl/competities/eredivisie/programma"
 UEFA_CONFERENCE_STAND="https://www.uefa.com/uefaconferenceleague/standings/"
+CONFERENCE_STAND_FALLBACK="https://zeanball.online/en/table/conference-league/"
+CONFERENCE_CACHE=os.path.join(BASE,"conference_stand_cache.json")
 
 EREDIVISIE_CLUBS=[
     "ADO Den Haag","Ajax","AZ","Excelsior Rotterdam","Excelsior","FC Groningen",
@@ -235,26 +237,59 @@ def _parse_uefa_row(raw):
     return {"pos":int(pos),"club":team,"played":int(played),"w":int(won),"d":int(drawn),"l":int(lost),"gf":int(gf),"ga":int(ga),"gd":int(gd),"pts":int(points),"form":(form or "").replace(" ","")}
 
 
-def fetch_conference_stand():
-    page=fetch_html(UEFA_CONFERENCE_STAND,25)
+def _parse_conference_stand_page(page):
     parser=TableRowCollector(); parser.feed(page)
     rows=[]
     for raw in parser.rows:
         item=_parse_uefa_row(raw)
         if item: rows.append(item)
-    # Some UEFA page releases use nested divs instead of native table rows.
     if len(rows)<30:
         text_parser=TextCollector(); text_parser.feed(page)
         flat=re.sub(r'\s+',' ',' '.join(text_parser.parts))
-        # Try a sequence-oriented parse on the flattened accessible text.
         pat=re.compile(r'(?<!\d)([1-9]|[12]\d|3[0-6])\s+(.{2,65}?)\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,3})\s+(\d{1,3})\s+([+\-]?\d{1,3})\s+(\d{1,3})(?:\s+([WDL](?:\s+[WDL]){0,4}))?(?=\s+(?:[1-9]|[12]\d|3[0-6])\s+|$)',re.I)
         for m in pat.finditer(flat):
             item=_parse_uefa_row(' '.join(m.groups()[:10])+((' '+m.group(11)) if m.group(11) else ''))
             if item and item["pos"] not in {x["pos"] for x in rows}: rows.append(item)
     rows.sort(key=lambda x:x["pos"])
     if len(rows)<30:
-        raise ValueError("De volledige Conference League-ranglijst kon niet betrouwbaar uit UEFA.com worden gelezen")
+        raise ValueError("De volledige Conference League-ranglijst kon niet betrouwbaar worden gelezen")
     return rows[:36]
+
+
+def fetch_conference_stand():
+    errors=[]
+    # Probeer eerst UEFA zelf. Bij tijdelijke traagheid nog één korte herhaalpoging.
+    for attempt in range(2):
+        try:
+            page=fetch_html(UEFA_CONFERENCE_STAND,35)
+            rows=_parse_conference_stand_page(page)
+            with open(CONFERENCE_CACHE,"w",encoding="utf-8") as f:
+                json.dump({"updated":date.today().isoformat(),"stand":rows},f,ensure_ascii=False)
+            return rows
+        except Exception as e:
+            errors.append("UEFA: "+str(e))
+            if attempt==0: time.sleep(1)
+
+    # Fallback databron voor wanneer UEFA niet reageert vanuit Render.
+    try:
+        page=fetch_html(CONFERENCE_STAND_FALLBACK,20)
+        rows=_parse_conference_stand_page(page)
+        with open(CONFERENCE_CACHE,"w",encoding="utf-8") as f:
+            json.dump({"updated":date.today().isoformat(),"stand":rows},f,ensure_ascii=False)
+        return rows
+    except Exception as e:
+        errors.append("Alternatieve bron: "+str(e))
+
+    # Laatste bekende geldige stand tonen in plaats van een lege pagina.
+    try:
+        with open(CONFERENCE_CACHE,encoding="utf-8") as f:
+            cached=json.load(f)
+        rows=cached.get("stand",[])
+        if len(rows)>=30:
+            return rows
+    except Exception:
+        pass
+    raise ValueError("Stand niet beschikbaar. "+" | ".join(errors))
 
 EREDIVISIE_STAND="https://eredivisie.nl/competitie/stand/"
 

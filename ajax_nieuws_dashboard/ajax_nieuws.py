@@ -257,46 +257,65 @@ def _parse_conference_stand_page(page):
 
 
 def _conference_rows_from_payload(payload):
-    """Normalize SportScore's standings envelope into the dashboard schema."""
+    """Normalize SportScore's tables[].rows standings into dashboard rows."""
     candidates=[]
-    def walk(value):
-        if isinstance(value, dict):
-            # A row normally contains a team plus at least one table statistic.
-            team=value.get("team") or value.get("club") or value.get("participant")
-            if isinstance(team, dict):
-                team_name=team.get("name") or team.get("short_name") or team.get("display_name")
-            else:
-                team_name=team
-            pos=value.get("position", value.get("pos", value.get("rank", value.get("place"))))
-            played=value.get("played", value.get("matches", value.get("played_matches", value.get("games_played"))))
-            if team_name and pos is not None and played is not None:
-                def num(*keys, default=0):
-                    for key in keys:
-                        v=value.get(key)
-                        if isinstance(v, (int,float)): return int(v)
-                        if isinstance(v,str) and re.fullmatch(r"[-+]?\d+",v.strip()): return int(v)
-                    return default
-                gf=num("goals_for","gf","scored","goals_scored")
-                ga=num("goals_against","ga","conceded","goals_conceded")
-                gd=num("goal_difference","gd","goal_diff",default=gf-ga)
-                form=value.get("form") or value.get("recent_form") or ""
-                if isinstance(form,list): form="".join(str(x.get("result",x) if isinstance(x,dict) else x)[:1].upper() for x in form)
-                candidates.append({
-                    "pos":num("position","pos","rank","place"),
-                    "club":str(team_name),
-                    "played":num("played","matches","played_matches","games_played"),
-                    "w":num("won","wins","w"),
-                    "d":num("drawn","draws","d"),
-                    "l":num("lost","losses","l"),
-                    "gf":gf,"ga":ga,"gd":gd,
-                    "pts":num("points","pts","score"),
-                    "form":re.sub(r"[^WDL]","",str(form).upper())[:5]
-                })
-            for v in value.values(): walk(v)
-        elif isinstance(value,list):
-            for v in value: walk(v)
-    walk(payload)
-    # De-duplicate rows which may be nested under both groups and a flat table.
+
+    # SportScore's actual response shape: {"tables": [{"rows": [...]}]}.
+    tables = payload.get("tables", []) if isinstance(payload, dict) else []
+    for table in tables if isinstance(tables, list) else []:
+        if not isinstance(table, dict):
+            continue
+        for value in table.get("rows", []) if isinstance(table.get("rows"), list) else []:
+            if not isinstance(value, dict):
+                continue
+            team = value.get("team")
+            pos = value.get("pos")
+            if not team or pos is None:
+                continue
+            gf = int(value.get("gf") or 0)
+            ga = int(value.get("ga") or 0)
+            candidates.append({
+                "pos": int(pos),
+                "club": str(team),
+                "played": int(value.get("p") or 0),
+                "w": int(value.get("w") or 0),
+                "d": int(value.get("d") or 0),
+                "l": int(value.get("l") or 0),
+                "gf": gf,
+                "ga": ga,
+                "gd": int(value.get("gd", gf-ga)),
+                "pts": int(value.get("pts") or 0),
+                "form": re.sub(r"[^WDL]", "", str(value.get("form") or "").upper())[:5]
+            })
+
+    # Keep a defensive fallback for alternate SportScore response variants.
+    if not candidates:
+        def walk(value):
+            if isinstance(value, dict):
+                team=value.get("team") or value.get("club") or value.get("participant")
+                if isinstance(team, dict):
+                    team=team.get("name") or team.get("short_name") or team.get("display_name")
+                pos=value.get("position", value.get("pos", value.get("rank", value.get("place"))))
+                played=value.get("played", value.get("p", value.get("matches", value.get("played_matches", value.get("games_played")))))
+                if team and pos is not None and played is not None:
+                    def num(*keys, default=0):
+                        for key in keys:
+                            v=value.get(key)
+                            if isinstance(v, (int,float)): return int(v)
+                            if isinstance(v,str) and re.fullmatch(r"[-+]?\d+",v.strip()): return int(v)
+                        return default
+                    gf=num("goals_for","gf","scored","goals_scored")
+                    ga=num("goals_against","ga","conceded","goals_conceded")
+                    candidates.append({"pos":num("position","pos","rank","place"),"club":str(team),
+                        "played":num("played","p","matches","played_matches","games_played"),
+                        "w":num("won","wins","w"),"d":num("drawn","draws","d"),"l":num("lost","losses","l"),
+                        "gf":gf,"ga":ga,"gd":num("goal_difference","gd","goal_diff",default=gf-ga),
+                        "pts":num("points","pts","score"),"form":re.sub(r"[^WDL]","",str(value.get("form") or "").upper())[:5]})
+                for v in value.values(): walk(v)
+            elif isinstance(value,list):
+                for v in value: walk(v)
+        walk(payload)
+
     unique={r["pos"]:r for r in candidates if 1 <= r["pos"] <= 36 and r["club"]}
     rows=[unique[k] for k in sorted(unique)]
     if len(rows)!=36 or [r["pos"] for r in rows]!=list(range(1,37)):
@@ -307,7 +326,7 @@ def _conference_rows_from_payload(payload):
 def fetch_conference_stand():
     url="https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
     req=Request(url,headers={
-        "User-Agent":"Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.17)",
+        "User-Agent":"Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.18)",
         "Accept":"application/json"
     })
     try:

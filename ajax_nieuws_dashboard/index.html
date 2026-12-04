@@ -321,7 +321,7 @@
     <div id="conferenceRows"></div>
   </section>
   <div id="conferenceError"></div>
-  <footer class="footer"><span class="refresh">⟳</span><span>Bron: UEFA.com · officiële ranglijst</span><span>|</span><span>Ajax rood uitgelicht</span></footer>
+  <footer class="footer"><span class="refresh">⟳</span><span>Bron: SportScore · <a href="https://sportscore.com/" target="_blank" rel="noopener">Powered by SportScore</a></span><span>|</span><span>Ajax rood uitgelicht</span></footer>
 </div>
 
 <div id="squadView" style="display:none">
@@ -538,7 +538,7 @@ async function loadEredivisieProgram(){
 }
 async function loadConferenceStand(){
   const err=document.getElementById("conferenceError");err.innerHTML="";
-  document.getElementById("conferenceRows").innerHTML='<div class="tm-empty">De officiële UEFA-ranglijst wordt opgehaald…</div>';
+  document.getElementById("conferenceRows").innerHTML='<div class="tm-empty">De Conference League-ranglijst wordt opgehaald…</div>';
   try{
     const r=await fetch("/api/conference-stand?ts="+Date.now(),{cache:"no-store"});
     const data=await r.json();

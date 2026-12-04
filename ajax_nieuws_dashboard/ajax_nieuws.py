@@ -256,40 +256,67 @@ def _parse_conference_stand_page(page):
     return rows[:36]
 
 
-def fetch_conference_stand():
-    errors=[]
-    # Probeer eerst UEFA zelf. Bij tijdelijke traagheid nog één korte herhaalpoging.
-    for attempt in range(2):
-        try:
-            page=fetch_html(UEFA_CONFERENCE_STAND,35)
-            rows=_parse_conference_stand_page(page)
-            with open(CONFERENCE_CACHE,"w",encoding="utf-8") as f:
-                json.dump({"updated":date.today().isoformat(),"stand":rows},f,ensure_ascii=False)
-            return rows
-        except Exception as e:
-            errors.append("UEFA: "+str(e))
-            if attempt==0: time.sleep(1)
+def _conference_rows_from_payload(payload):
+    """Normalize SportScore's standings envelope into the dashboard schema."""
+    candidates=[]
+    def walk(value):
+        if isinstance(value, dict):
+            # A row normally contains a team plus at least one table statistic.
+            team=value.get("team") or value.get("club") or value.get("participant")
+            if isinstance(team, dict):
+                team_name=team.get("name") or team.get("short_name") or team.get("display_name")
+            else:
+                team_name=team
+            pos=value.get("position", value.get("pos", value.get("rank", value.get("place"))))
+            played=value.get("played", value.get("matches", value.get("played_matches", value.get("games_played"))))
+            if team_name and pos is not None and played is not None:
+                def num(*keys, default=0):
+                    for key in keys:
+                        v=value.get(key)
+                        if isinstance(v, (int,float)): return int(v)
+                        if isinstance(v,str) and re.fullmatch(r"[-+]?\d+",v.strip()): return int(v)
+                    return default
+                gf=num("goals_for","gf","scored","goals_scored")
+                ga=num("goals_against","ga","conceded","goals_conceded")
+                gd=num("goal_difference","gd","goal_diff",default=gf-ga)
+                form=value.get("form") or value.get("recent_form") or ""
+                if isinstance(form,list): form="".join(str(x.get("result",x) if isinstance(x,dict) else x)[:1].upper() for x in form)
+                candidates.append({
+                    "pos":num("position","pos","rank","place"),
+                    "club":str(team_name),
+                    "played":num("played","matches","played_matches","games_played"),
+                    "w":num("won","wins","w"),
+                    "d":num("drawn","draws","d"),
+                    "l":num("lost","losses","l"),
+                    "gf":gf,"ga":ga,"gd":gd,
+                    "pts":num("points","pts","score"),
+                    "form":re.sub(r"[^WDL]","",str(form).upper())[:5]
+                })
+            for v in value.values(): walk(v)
+        elif isinstance(value,list):
+            for v in value: walk(v)
+    walk(payload)
+    # De-duplicate rows which may be nested under both groups and a flat table.
+    unique={r["pos"]:r for r in candidates if 1 <= r["pos"] <= 36 and r["club"]}
+    rows=[unique[k] for k in sorted(unique)]
+    if len(rows)!=36 or [r["pos"] for r in rows]!=list(range(1,37)):
+        raise ValueError(f"SportScore leverde geen volledige ranglijst (36 posities); ontvangen: {len(rows)}")
+    return rows
 
-    # Fallback databron voor wanneer UEFA niet reageert vanuit Render.
+
+def fetch_conference_stand():
+    url="https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
+    req=Request(url,headers={
+        "User-Agent":"Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.17)",
+        "Accept":"application/json"
+    })
     try:
-        page=fetch_html(CONFERENCE_STAND_FALLBACK,20)
-        rows=_parse_conference_stand_page(page)
-        with open(CONFERENCE_CACHE,"w",encoding="utf-8") as f:
-            json.dump({"updated":date.today().isoformat(),"stand":rows},f,ensure_ascii=False)
+        with urlopen(req,timeout=18) as response:
+            payload=json.loads(response.read().decode("utf-8"))
+        rows=_conference_rows_from_payload(payload)
         return rows
     except Exception as e:
-        errors.append("Alternatieve bron: "+str(e))
-
-    # Laatste bekende geldige stand tonen in plaats van een lege pagina.
-    try:
-        with open(CONFERENCE_CACHE,encoding="utf-8") as f:
-            cached=json.load(f)
-        rows=cached.get("stand",[])
-        if len(rows)>=30:
-            return rows
-    except Exception:
-        pass
-    raise ValueError("Stand niet beschikbaar. "+" | ".join(errors))
+        raise ValueError("SportScore: "+str(e))
 
 EREDIVISIE_STAND="https://eredivisie.nl/competitie/stand/"
 
@@ -780,7 +807,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"matches":matches,"source":"KNVB"})
             if p=="/api/conference-stand":
                 stand=fetch_conference_stand()
-                return self.send_json({"stand":stand,"source":"UEFA"})
+                return self.send_json({"stand":stand,"source":"SportScore"})
             if p=="/api/matches":
                 matches=fetch_matches()
                 if not matches:

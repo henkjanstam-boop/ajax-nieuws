@@ -434,7 +434,7 @@ def fetch_eredivisie_scorers():
     out = []
     seen = set()
 
-    # 1. Transfermarkt.nl Eredivisie topscorerslijst (zoekt flexibel over alle cellen in een rij)
+    # 1. Transfermarkt.nl Eredivisie topscorerslijst
     try:
         page = fetch_html(TRANSFERMARKT_SCORERS, 20)
         parser = _TMTableParser()
@@ -486,7 +486,7 @@ def fetch_eredivisie_scorers():
     except Exception:
         pass
 
-    # 2. Fallback: eredivisie.nl/competitie/topscorers/ op basis van bekende clubnamen
+    # 2. Fallback: eredivisie.nl/competitie/topscorers/
     if not out:
         try:
             page = fetch_html(EREDIVISIE_SCORERS_URL, 20)
@@ -662,6 +662,7 @@ def fetch_stand():
 
 
 AFC_AJAX_SQUAD = "https://www.afc-ajax.info/nl/overzicht/selectie-huidige-seizoen"
+TRANSFERMARKT_SQUAD_STATS = "https://www.transfermarkt.nl/ajax-amsterdam/leistungsdaten/verein/610"
 
 AJAX_ROSTER_2627 = [
     ("1", "Marc ter Stegen", "Keeper"), ("22", "Joeri Heerkens", "Keeper"), ("26", "Maarten Paes", "Keeper"),
@@ -718,43 +719,84 @@ def _norm_name(name):
 
 
 def fetch_squad():
-    page = fetch_html(AFC_AJAX_SQUAD, 20)
-    parser = _SimpleTableParser()
-    parser.feed(page)
     stats = {}
-    for table in parser.tables:
-        if not table:
-            continue
-        headers = [clean(x).lower() for x in table[0]]
-        if not ("speler" in headers and "wedstrijden" in headers and "doelpunten" in headers and "minuten" in headers):
-            continue
-        idx = {h: i for i, h in enumerate(headers)}
 
-        def get(row, key):
-            i = idx.get(key, -1)
-            return row[i] if 0 <= i < len(row) else ""
-
-        for row in table[1:]:
-            name = get(row, "speler")
-            if not name:
+    # 1. Primaire bron: AFC-Ajax.info
+    try:
+        page = fetch_html(AFC_AJAX_SQUAD, 20)
+        parser = _SimpleTableParser()
+        parser.feed(page)
+        for table in parser.tables:
+            if not table:
                 continue
+            headers = [clean(x).lower() for x in table[0]]
+            if not ("speler" in headers and "wedstrijden" in headers and "doelpunten" in headers):
+                continue
+            idx = {h: i for i, h in enumerate(headers)}
 
-            def num(key):
-                v = get(row, key).strip()
-                m = re.search(r'-?\d+', v)
-                return int(m.group()) if m else 0
+            def get(row, key):
+                i = idx.get(key, -1)
+                return row[i] if 0 <= i < len(row) else ""
 
-            stats[_norm_name(name)] = {
-                "games": num("wedstrijden"),
-                "goals": num("doelpunten"),
-                "yellow": num("geel"),
-                "red": num("rood"),
-                "assists": num("assists"),
-                "minutes": num("minuten")
-            }
-        break
+            for row in table[1:]:
+                name = get(row, "speler")
+                if not name:
+                    continue
+
+                def num(key):
+                    v = get(row, key).strip()
+                    m = re.search(r'-?\d+', v)
+                    return int(m.group()) if m else 0
+
+                stats[_norm_name(name)] = {
+                    "games": num("wedstrijden"),
+                    "goals": num("doelpunten"),
+                    "yellow": num("geel"),
+                    "red": num("rood"),
+                    "assists": num("assists"),
+                    "minutes": num("minuten")
+                }
+            if stats:
+                break
+    except Exception:
+        pass
+
+    # 2. Fallback: Transfermarkt wedstrijdstatistieken
     if not stats:
-        return []
+        try:
+            page = fetch_html(TRANSFERMARKT_SQUAD_STATS, 20)
+            tm_parser = _TMTableParser()
+            tm_parser.feed(page)
+            for row in tm_parser.rows:
+                cells = row["cells"]
+                if len(cells) < 6:
+                    continue
+                name = ""
+                for c in cells[:3]:
+                    cand = _tm_player_name(c).strip()
+                    if cand:
+                        name = cand
+                        break
+                if not name:
+                    continue
+                nums = []
+                for c in cells[3:]:
+                    t = _tm_cell_text(c).strip().replace(".", "")
+                    if re.fullmatch(r'\d{1,4}', t):
+                        nums.append(int(t))
+                if nums:
+                    stats[_norm_name(name)] = {
+                        "games": nums[0] if len(nums) >= 1 and nums[0] <= 60 else 0,
+                        "goals": nums[1] if len(nums) >= 2 and nums[1] <= 60 else 0,
+                        "assists": nums[2] if len(nums) >= 3 and nums[2] <= 60 else 0,
+                        "yellow": 0,
+                        "red": 0,
+                        "minutes": nums[-1] if nums[-1] > 60 else 0
+                    }
+        except Exception:
+            pass
+
+    # 3. Bouw altijd de volledige selectie op
     players = []
     for number, name, position in AJAX_ROSTER_2627:
         st = stats.get(_norm_name(name), {})

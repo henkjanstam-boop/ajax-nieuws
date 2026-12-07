@@ -278,67 +278,73 @@ def _fetch_eredivisie_live_sportscore():
 
 
 def _fetch_eredivisie_recent_results():
-    """Haal de laatste Eredivisie-uitslagen op via SportScore JSON-feed met HTML-fallback."""
+   VOETBALSCORE_RESULTS = "https://voetbalscore.nl/uitslagen/eredivisie"
+
+
+def _fetch_eredivisie_recent_results():
+    """Haal de laatste speelronde-uitslagen op uit de statische HTML-tabellen van voetbalscore.nl."""
+    page = fetch_html(VOETBALSCORE_RESULTS, 20)
+    s = htmlmod.unescape(page)
+    s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/p|/h[1-6])\b[^>]*>', ' | ', s, flags=re.I)
+    s = re.sub(r'<[^>]+>', ' ', s)
+    text = re.sub(r'\s+', ' ', s)
+
+    clubs = sorted(set(EREDIVISIE_CLUBS), key=len, reverse=True)
+    club_alt = '(?:' + '|'.join(re.escape(c) for c in clubs) + ')'
+    months_alt = '|'.join(MONTHS.keys())
+
+    date_re = re.compile(
+        rf'(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+(\d{{1,2}})\s+({months_alt})\s+(\d{{4}})',
+        re.I
+    )
+    # VoetbalScore-tabelrij: | 14:30 | Ajax | FC Utrecht | 4 - 0 |
+    row_re = re.compile(
+        rf'(\d{{1,2}}:\d{{2}})\s*\|\s*({club_alt})\s*\|\s*({club_alt})\s*\|\s*(\d{{1,2}})\s*-\s*(\d{{1,2}})',
+        re.I
+    )
+
     today = date.today()
     min_d = today - timedelta(days=6)
     out = []
     seen = set()
 
-    ss_urls = [
-        "https://sportscore.com/api/widget/results/?sport=football&slug=netherlands-eredivisie",
-        "https://sportscore.com/api/widget/events/?sport=football&slug=netherlands-eredivisie&status=finished",
-    ]
-    for url in ss_urls:
-        try:
-            req = Request(url, headers={
-                "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.21)",
-                "Accept": "application/json"
-            })
-            with urlopen(req, timeout=15) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+    for m in row_re.finditer(text):
+        tm, home, away, hs, as_ = m.groups()
+        if home.lower() == "excelsior":
+            home = "Excelsior Rotterdam"
+        if away.lower() == "excelsior":
+            away = "Excelsior Rotterdam"
+        if home.lower() == away.lower():
+            continue
 
-            stack = [payload]
-            while stack:
-                cur = stack.pop()
-                if isinstance(cur, list):
-                    for item in cur:
-                        stack.append(item)
-                elif isinstance(cur, dict):
-                    home_obj = cur.get("home_team") or cur.get("home")
-                    away_obj = cur.get("away_team") or cur.get("away")
-                    hs = cur.get("home_score")
-                    as_ = cur.get("away_score")
-                    if home_obj and away_obj and hs is not None and as_ is not None:
-                        home = home_obj.get("name") if isinstance(home_obj, dict) else str(home_obj)
-                        away = away_obj.get("name") if isinstance(away_obj, dict) else str(away_obj)
-                        if isinstance(hs, dict):
-                            hs = hs.get("current", hs.get("display"))
-                        if isinstance(as_, dict):
-                            as_ = as_.get("current", as_.get("display"))
-                        start_at = str(cur.get("start_at") or cur.get("date") or "")
-                        d_str = start_at[:10] if len(start_at) >= 10 else (today - timedelta(days=1)).isoformat()
-                        try:
-                            d_obj = date.fromisoformat(d_str)
-                        except ValueError:
-                            d_obj = today - timedelta(days=1)
-                        if d_obj >= min_d and hs is not None and as_ is not None:
-                            key = (home.lower(), away.lower())
-                            if key not in seen:
-                                seen.add(key)
-                                out.append({
-                                    "date": d_str,
-                                    "time": start_at[11:16] if len(start_at) >= 16 else "",
-                                    "home": home,
-                                    "away": away,
-                                    "score": f"{hs} - {as_}",
-                                    "state": "finished",
-                                    "status_label": "Eindstand",
-                                    "competition": "Eredivisie",
-                                    "ajax": "ajax" in home.lower() or "ajax" in away.lower()
-                                })
-                    for v in cur.values():
-                        if isinstance(v, (dict, list)):
-                            stack.append(v)
+        before = text[max(0, m.start() - 1500):m.start()]
+        d_hits = list(date_re.finditer(before))
+        if not d_hits:
+            continue
+        dh = d_hits[-1]
+        d_obj = date(int(dh.group(3)), MONTHS[dh.group(2).lower()], int(dh.group(1)))
+        if not (min_d <= d_obj <= today):
+            continue
+
+        key = (d_obj.isoformat(), home.lower(), away.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+
+        out.append({
+            "date": d_obj.isoformat(),
+            "time": tm,
+            "home": home,
+            "away": away,
+            "score": f"{hs} - {as_}",
+            "state": "finished",
+            "status_label": "Eindstand",
+            "competition": "Eredivisie",
+            "ajax": "ajax" in home.lower() or "ajax" in away.lower()
+        })
+
+    out.sort(key=lambda x: (x["date"], x["time"]), reverse=True)
+    return out[:9]
             if out:
                 break
         except Exception:

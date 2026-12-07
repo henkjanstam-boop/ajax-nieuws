@@ -177,6 +177,7 @@ def fetch_matches():
 
 KNVB_PROGRAM = "https://www.knvb.nl/competities/eredivisie/programma"
 VOETBALSCORE_RESULTS = "https://voetbalscore.nl/uitslagen/eredivisie"
+VOETBALSCORE_SCORERS = "https://voetbalscore.nl/topscorers/eredivisie"
 
 EREDIVISIE_CLUBS = [
     "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "Excelsior", "FC Groningen",
@@ -208,7 +209,7 @@ def _fetch_eredivisie_live_sportscore():
 
     url = "https://sportscore.com/api/widget/events/?sport=football&slug=netherlands-eredivisie"
     req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.22)",
+        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.23)",
         "Accept": "application/json"
     })
     with urlopen(req, timeout=15) as resp:
@@ -424,6 +425,84 @@ def fetch_eredivisie_program():
     return combined
 
 
+def fetch_eredivisie_scorers():
+    """Haal Eredivisie topscorers op via SportScore widget API of VoetbalScore."""
+    out = []
+    try:
+        url = "https://sportscore.com/api/widget/top-players/?sport=football&slug=netherlands-eredivisie"
+        req = Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.23)",
+            "Accept": "application/json"
+        })
+        with urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+
+        items = (
+            payload.get("goals")
+            or payload.get("top_scorers")
+            or payload.get("players")
+            or payload.get("data")
+            or []
+        )
+        for idx, row in enumerate(items if isinstance(items, list) else [], start=1):
+            if not isinstance(row, dict):
+                continue
+            p_obj = row.get("player") or row
+            t_obj = row.get("team") or row.get("club") or {}
+            name = p_obj.get("name") if isinstance(p_obj, dict) else str(p_obj)
+            club = t_obj.get("name") if isinstance(t_obj, dict) else str(t_obj)
+            goals = row.get("goals") or row.get("value") or row.get("stat") or 0
+            assists = row.get("assists") or 0
+            games = row.get("appearances") or row.get("played") or row.get("matches") or "—"
+            if name and int(goals or 0) > 0:
+                out.append({
+                    "rank": idx,
+                    "name": str(name).strip(),
+                    "club": str(club).strip(),
+                    "goals": int(goals),
+                    "assists": int(assists or 0),
+                    "games": games,
+                    "ajax": "ajax" in str(club).lower()
+                })
+    except Exception:
+        pass
+
+    if not out:
+        page = fetch_html(VOETBALSCORE_SCORERS, 20)
+        parser = _SimpleTableParser()
+        parser.feed(page)
+        for table in parser.tables:
+            if len(table) < 3:
+                continue
+            for row in table[1:]:
+                if len(row) < 3:
+                    continue
+                nums = [int(c) for c in row if re.fullmatch(r'\d{1,2}', c.strip())]
+                texts = [c.strip() for c in row if len(c.strip()) >= 2 and not re.fullmatch(r'\d+', c.strip())]
+                if len(texts) >= 2 and nums:
+                    name = texts[0]
+                    club = texts[1]
+                    goals = nums[-1]
+                    games = nums[-2] if len(nums) >= 2 and nums[-2] >= goals else "—"
+                    if goals > 0:
+                        out.append({
+                            "rank": len(out) + 1,
+                            "name": name,
+                            "club": club,
+                            "goals": goals,
+                            "assists": 0,
+                            "games": games,
+                            "ajax": "ajax" in club.lower()
+                        })
+            if out:
+                break
+
+    out.sort(key=lambda x: (-x["goals"], -x.get("assists", 0), x["name"]))
+    for i, item in enumerate(out, start=1):
+        item["rank"] = i
+    return out[:12]
+
+
 def _conference_rows_from_payload(payload):
     candidates = []
     tables = payload.get("tables", []) if isinstance(payload, dict) else []
@@ -463,7 +542,7 @@ def _conference_rows_from_payload(payload):
 def fetch_conference_stand():
     url = "https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
     req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.22)",
+        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.23)",
         "Accept": "application/json"
     })
     with urlopen(req, timeout=18) as response:
@@ -851,6 +930,9 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/eredivisie-program":
                 matches = fetch_eredivisie_program()
                 return self.send_json({"matches": matches, "source": "KNVB"})
+            if p == "/api/eredivisie-scorers":
+                scorers = fetch_eredivisie_scorers()
+                return self.send_json({"scorers": scorers})
             if p == "/api/conference-stand":
                 stand = fetch_conference_stand()
                 return self.send_json({"stand": stand, "source": "SportScore"})
@@ -879,6 +961,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"matches": [], "error": str(e)}, 500)
             if p == "/api/eredivisie-program":
                 return self.send_json({"matches": [], "error": str(e)}, 500)
+            if p == "/api/eredivisie-scorers":
+                return self.send_json({"scorers": [], "error": str(e)}, 500)
             if p == "/api/conference-stand":
                 return self.send_json({"stand": [], "error": str(e)}, 500)
             self.send_response(500)

@@ -502,7 +502,38 @@
   }
   .ml-status { text-align: right; font-size: 11px; font-weight: 600; color: var(--text-3); }
 
-  /* ── TAB 3: SELECTIE & STATISTIEKEN ── */
+  /* ── TAB 3: SELECTIE, BLESSURES & STATISTIEKEN ── */
+  .injuries-panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); margin-bottom: 28px; overflow: hidden;
+  }
+  .injuries-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    background: linear-gradient(90deg, rgba(210,18,46,0.12), transparent);
+  }
+  .injuries-title {
+    font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1.2px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .injuries-count {
+    font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
+    background: rgba(210,18,46,0.2); color: #F87171;
+    padding: 2px 9px; border-radius: 50px;
+  }
+  .injuries-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 12px; padding: 16px;
+  }
+  .injury-item {
+    background: var(--surface-2); border: 1px solid rgba(210,18,46,0.22);
+    border-radius: 10px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .injury-player { font-size: 14px; font-weight: 700; color: var(--text); }
+  .injury-reason { font-size: 12.5px; color: #F87171; font-weight: 600; }
+  .injury-until { font-size: 11px; color: var(--text-3); font-family: 'JetBrains Mono', monospace; }
+
   .pos-group { margin-bottom: 28px; }
   .pos-label {
     font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1.5px;
@@ -517,6 +548,7 @@
     transition: all 0.2s; position: relative; overflow: hidden;
   }
   .player-card:hover { border-color: rgba(210,18,46,0.4); transform: translateY(-2px); }
+  .player-card.is-injured { border-color: rgba(210,18,46,0.35); }
   .player-num {
     position: absolute; right: 12px; top: 8px;
     font-family: 'Bebas Neue', sans-serif; font-size: 42px;
@@ -532,6 +564,12 @@
   }
   .player-name { font-size: 14px; font-weight: 700; }
   .player-nat { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+  .player-injury-tag {
+    display: inline-flex; align-items: center; gap: 4px;
+    margin-top: 4px; padding: 2px 7px; border-radius: 5px;
+    background: rgba(210,18,46,0.16); color: #F87171;
+    font-size: 10.5px; font-weight: 700;
+  }
   .player-stats {
     display: grid; grid-template-columns: repeat(3, 1fr);
     background: var(--surface-2); border-radius: 8px; padding: 8px 4px; text-align: center;
@@ -819,7 +857,7 @@
       <!-- Eredivisie Stand -->
       <div>
         <div class="sec-head">
-          <div class="sec-title"><div class="sec-accent"></div><h2>EREDIVISIE STAND 2025/26</h2></div>
+          <div class="sec-title"><div class="sec-accent"></div><h2>EREDIVISIE STAND 2026/27</h2></div>
           <span class="sec-sub">Live bijgewerkt</span>
         </div>
         <div class="full-table-card" id="fullStandTable"></div>
@@ -861,9 +899,10 @@
   <!-- ══════════════════════════════════════════════ -->
   <section class="tab-view" id="tab-selectie">
     <div class="sec-head">
-      <div class="sec-title"><div class="sec-accent"></div><h2>SELECTIE AFC AJAX 2025/26</h2></div>
-      <span class="sec-sub">Eerste elftal • Seizoensstatistieken</span>
+      <div class="sec-title"><div class="sec-accent"></div><h2>SELECTIE AFC AJAX 2026/27</h2></div>
+      <span class="sec-sub">Eerste elftal • Blessures & Seizoensstatistieken</span>
     </div>
+    <div id="injuriesContainer"></div>
     <div id="squadContainer"></div>
   </section>
 
@@ -875,7 +914,7 @@
       <div>
         <div class="sec-head">
           <div class="sec-title"><div class="sec-accent"></div><h2>OFFICIEEL BEVESTIGD</h2></div>
-          <span class="sec-sub">Seizoen 2025/26</span>
+          <span class="sec-sub">Seizoen 2026/27</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px;" id="confirmedTransfers"></div>
       </div>
@@ -962,52 +1001,52 @@ let CURRENT_FILTER = 'alles';
 let STANDINGS_DATA = [];
 let MATCHES_DATA = [];
 let CONFERENCE_DATA = [];
+let SQUAD_LIVE = [];
+let INJURIES_DATA = [];
 
-const SQUAD_DATA = [
-  { group: "Doelmannen", players: [
-    { num: 22, name: "Remko Pasveer", nat: "🇳🇱 Nederland", apps: 28, goals: 0, assists: 0 },
-    { num: 1,  name: "Jay Gorter", nat: "🇳🇱 Nederland", apps: 4, goals: 0, assists: 0 },
-    { num: 40, name: "Diant Ramaj", nat: "🇩🇪 Duitsland", apps: 6, goals: 0, assists: 0 },
+const SQUAD_FALLBACK = [
+  { group: "Keepers", players: [
+    { num: 1,  name: "Marc ter Stegen", pos: "Keeper", apps: 0, goals: 0, assists: 0 },
+    { num: 22, name: "Joeri Heerkens", pos: "Keeper", apps: 0, goals: 0, assists: 0 },
+    { num: 26, name: "Maarten Paes", pos: "Keeper", apps: 0, goals: 0, assists: 0 },
   ]},
   { group: "Verdedigers", players: [
-    { num: 4,  name: "Jorrel Hato", nat: "🇳🇱 Nederland", apps: 31, goals: 3, assists: 5 },
-    { num: 37, name: "Josip Šutalo", nat: "🇭🇷 Kroatië", apps: 29, goals: 2, assists: 1 },
-    { num: 2,  name: "Devyne Rensch", nat: "🇳🇱 Nederland", apps: 27, goals: 2, assists: 4 },
-    { num: 15, name: "Youri Baas", nat: "🇳🇱 Nederland", apps: 26, goals: 1, assists: 2 },
-    { num: 24, name: "Daniele Rugani", nat: "🇮🇹 Italië", apps: 18, goals: 1, assists: 0 },
-    { num: 5,  name: "Owen Wijndal", nat: "🇳🇱 Nederland", apps: 14, goals: 0, assists: 2 },
+    { num: 2,  name: "Lucas Rosa", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 3,  name: "Anton Gaaei", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 5,  name: "Owen Wijndal", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 6,  name: "Thilo Kehrer", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 12, name: "Caio Henrique", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 15, name: "Youri Baas", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
+    { num: 17, name: "Daley Blind", pos: "Verdediger", apps: 0, goals: 0, assists: 0 },
   ]},
   { group: "Middenvelders", players: [
-    { num: 6,  name: "Jordan Henderson", nat: "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Engeland (C)", apps: 28, goals: 1, assists: 6 },
-    { num: 8,  name: "Kenneth Taylor", nat: "🇳🇱 Nederland", apps: 32, goals: 9, assists: 7 },
-    { num: 21, name: "Branco van den Boomen", nat: "🇳🇱 Nederland", apps: 22, goals: 3, assists: 5 },
-    { num: 28, name: "Kian Fitz-Jim", nat: "🇳🇱 Nederland", apps: 25, goals: 4, assists: 3 },
-    { num: 16, name: "Sivert Mannsverk", nat: "🇳🇴 Noorwegen", apps: 12, goals: 0, assists: 1 },
+    { num: 4,  name: "Sofyan Amrabat", pos: "Middenvelder", apps: 0, goals: 0, assists: 0 },
+    { num: 8,  name: "Julian Brandt", pos: "Middenvelder", apps: 0, goals: 0, assists: 0 },
+    { num: 10, name: "Oscar Gloukh", pos: "Middenvelder", apps: 0, goals: 0, assists: 0 },
+    { num: 18, name: "Davy Klaassen", pos: "Middenvelder", apps: 0, goals: 0, assists: 0 },
+    { num: 24, name: "Jorthy Mokio", pos: "Middenvelder", apps: 0, goals: 0, assists: 0 },
   ]},
   { group: "Aanvallers", players: [
-    { num: 9,  name: "Brian Brobbey", nat: "🇳🇱 Nederland", apps: 30, goals: 14, assists: 5 },
-    { num: 25, name: "Wout Weghorst", nat: "🇳🇱 Nederland", apps: 27, goals: 11, assists: 3 },
-    { num: 11, name: "Mika Godts", nat: "🇧🇪 België", apps: 29, goals: 8, assists: 7 },
-    { num: 20, name: "Bertrand Traoré", nat: "🇧🇫 Burkina Faso", apps: 26, goals: 7, assists: 5 },
-    { num: 10, name: "Chuba Akpom", nat: "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Engeland", apps: 21, goals: 6, assists: 2 },
-    { num: 19, name: "Julian Rijkhoff", nat: "🇳🇱 Nederland", apps: 11, goals: 2, assists: 1 },
+    { num: 7,  name: "Simon Adingra", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 9,  name: "Kasper Dolberg", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 11, name: "Viktor Tsygankov", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 20, name: "Oliver Edvardsen", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 23, name: "Steven Berghuis", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 38, name: "Marcos Leonardo", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 43, name: "Rayane Bounida", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
+    { num: 99, name: "Tolu Arokodare", pos: "Aanvaller", apps: 0, goals: 0, assists: 0 },
   ]}
 ];
 
 const TRANSFERS_STATIC = {
   confirmed: [
-    { dir: "in", name: "Wout Weghorst", detail: "Overgekomen van Burnley FC", fee: "€ 2,5M", date: "Zomer" },
-    { dir: "in", name: "Bertrand Traoré", detail: "Transfervrij van Villarreal CF", fee: "Vrij", date: "Zomer" },
-    { dir: "in", name: "Daniele Rugani", detail: "Gehuurd van Juventus", fee: "Huur", date: "Zomer" },
-    { dir: "in", name: "Davy Klaassen", detail: "Teruggekeerd bij Ajax", fee: "Vrij", date: "Zomer" },
-    { dir: "out", name: "Steven Bergwijn", detail: "Vertrokken naar Al-Ittihad", fee: "€ 21,0M", date: "Zomer" },
-    { dir: "out", name: "Carlos Forbs", detail: "Verhuurd aan Wolverhampton", fee: "Huur", date: "Zomer" },
-    { dir: "out", name: "Gerónimo Rulli", detail: "Vertrokken naar Olympique Marseille", fee: "€ 4,0M", date: "Zomer" },
+    { dir: "in", name: "Marc ter Stegen", detail: "Overgekomen van FC Barcelona", fee: "Vrij", date: "Zomer" },
+    { dir: "in", name: "Julian Brandt", detail: "Overgekomen van Borussia Dortmund", fee: "Vrij", date: "Zomer" },
+    { dir: "in", name: "Sofyan Amrabat", detail: "Versterking middenveld", fee: "Definitief", date: "Zomer" },
+    { dir: "in", name: "Daley Blind", detail: "Teruggekeerd bij Ajax", fee: "Vrij", date: "Zomer" },
   ],
   rumors: [
-    { dir: "rumor", name: "Raúl Moro", detail: "Interesse van Ajax (Real Valladolid)", fee: "Gerucht", date: "Actueel" },
-    { dir: "rumor", name: "Youri Regeer", detail: "Terugkeeroptie FC Twente besproken", fee: "Gerucht", date: "Actueel" },
-    { dir: "rumor", name: "Jorrel Hato", detail: "Belangstelling Premier League topclubs", fee: "Gerucht", date: "Actueel" },
+    { dir: "rumor", name: "Transfergeruchten via Transfermarkt", detail: "Actuele interesse en geruchten rond AFC Ajax", fee: "Gerucht", date: "Actueel" },
   ]
 };
 
@@ -1027,17 +1066,26 @@ const PALMARES = [
 // ═══════════════════════════════════════════════════════
 async function loadAllData() {
   try {
-    const [newsRes, standRes, matchRes, confRes] = await Promise.all([
+    const [newsRes, standRes, matchRes, confRes, squadRes, injRes] = await Promise.all([
       fetch('/api/news').then(r => r.json()).catch(() => ({})),
-      fetch('/api/standings').then(r => r.json()).catch(() => ({})),
+      fetch('/api/stand').then(r => r.json()).catch(() => ({})),
       fetch('/api/matches').then(r => r.json()).catch(() => ({})),
       fetch('/api/conference-stand').then(r => r.json()).catch(() => ({})),
+      fetch('/api/squad').then(r => r.json()).catch(() => ({})),
+      fetch('/api/injuries').then(r => r.json()).catch(() => ({})),
     ]);
 
     ALL_NEWS = newsRes.articles || newsRes.items || [];
+    if (newsRes.featured && ALL_NEWS.length) {
+      const rest = ALL_NEWS.filter(a => a.title !== newsRes.featured.title);
+      ALL_NEWS = [newsRes.featured, ...rest];
+    }
+
     STANDINGS_DATA = standRes.standings || standRes.stand || [];
     MATCHES_DATA = matchRes.matches || [];
     CONFERENCE_DATA = confRes.stand || confRes.standings || [];
+    SQUAD_LIVE = squadRes.players || [];
+    INJURIES_DATA = injRes.injuries || [];
 
     document.getElementById('newsCountBadge').textContent = ALL_NEWS.length;
     if (newsRes.updated_at) {
@@ -1053,6 +1101,7 @@ async function loadAllData() {
     renderFullStandings();
     renderFullMatches();
     renderConferenceLeague();
+    renderInjuries();
     renderSquad();
     renderTransfers();
     renderTeamsTab();
@@ -1391,22 +1440,94 @@ function renderConferenceLeague() {
   el.innerHTML = `<div class="table-scroll">${header + rows}</div>`;
 }
 
+function normPlayerKey(name) {
+  return String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function renderInjuries() {
+  const el = document.getElementById('injuriesContainer');
+  if (!el) return;
+
+  if (!INJURIES_DATA || INJURIES_DATA.length === 0) {
+    el.innerHTML = `
+      <div class="injuries-panel">
+        <div class="injuries-head">
+          <div class="injuries-title">🏥 BLESSURES & SCHORSINGEN</div>
+          <span class="injuries-count" style="background:rgba(16,185,129,0.16);color:var(--green);">0 GEBLESSEERD</span>
+        </div>
+        <div style="padding:14px 18px;font-size:13px;color:var(--text-2);">
+          Momenteel geen blessures of schorsingen gemeld voor AFC Ajax.
+        </div>
+      </div>`;
+    return;
+  }
+
+  el.innerHTML = `
+    <div class="injuries-panel">
+      <div class="injuries-head">
+        <div class="injuries-title">🏥 BLESSURES & SCHORSINGEN</div>
+        <span class="injuries-count">${INJURIES_DATA.length} SPELER${INJURIES_DATA.length === 1 ? '' : 'S'}</span>
+      </div>
+      <div class="injuries-grid">
+        ${INJURIES_DATA.map(inj => `
+          <div class="injury-item">
+            <div class="injury-player">${escHtml(inj.name)}</div>
+            <div class="injury-reason">${escHtml(inj.reason)}</div>
+            <div class="injury-until">Verwacht terug: ${escHtml(inj.until || 'Onbekend')}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+}
+
 function renderSquad() {
   const el = document.getElementById('squadContainer');
-  el.innerHTML = SQUAD_DATA.map(g => `
+  const injuryMap = {};
+  (INJURIES_DATA || []).forEach(inj => {
+    injuryMap[normPlayerKey(inj.name)] = inj;
+  });
+
+  let groups = [];
+  if (SQUAD_LIVE && SQUAD_LIVE.length > 0) {
+    const groupDefs = [
+      { key: "Keeper", label: "Keepers" },
+      { key: "Verdediger", label: "Verdedigers" },
+      { key: "Middenvelder", label: "Middenvelders" },
+      { key: "Aanvaller", label: "Aanvallers" }
+    ];
+    groups = groupDefs.map(g => ({
+      group: g.label,
+      players: SQUAD_LIVE
+        .filter(p => p.position === g.key)
+        .map(p => ({
+          num: p.number,
+          name: p.name,
+          pos: p.position,
+          apps: p.games ?? 0,
+          goals: p.goals ?? 0,
+          assists: p.assists ?? 0
+        }))
+    })).filter(g => g.players.length > 0);
+  } else {
+    groups = SQUAD_FALLBACK;
+  }
+
+  el.innerHTML = groups.map(g => `
     <div class="pos-group">
       <div class="pos-label">${g.group}</div>
       <div class="squad-grid">
         ${g.players.map(p => {
           const initials = p.name.split(' ').map(n => n[0]).join('').slice(0,2);
+          const inj = injuryMap[normPlayerKey(p.name)];
           return `
-            <div class="player-card">
+            <div class="player-card ${inj ? 'is-injured' : ''}">
               <div class="player-num">${p.num}</div>
               <div class="player-top">
                 <div class="player-avatar">${initials}</div>
                 <div>
                   <div class="player-name">#${p.num} ${escHtml(p.name)}</div>
-                  <div class="player-nat">${p.nat}</div>
+                  <div class="player-nat">${escHtml(p.pos || p.nat || '')}</div>
+                  ${inj ? `<span class="player-injury-tag">🏥 ${escHtml(inj.reason)}</span>` : ''}
                 </div>
               </div>
               <div class="player-stats">
@@ -1559,10 +1680,10 @@ function closeModal(e) {
 function escHtml(str) {
   if (!str) return '';
   return String(str)
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // Init & auto-refresh elke 5 minuten

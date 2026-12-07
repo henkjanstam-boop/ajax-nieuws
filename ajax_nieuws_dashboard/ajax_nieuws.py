@@ -578,17 +578,18 @@ def fetch_conference_stand():
 # ═══════════════════════════════════════════════════════
 # 6. SELECTIE & STATISTIEKEN + BLESSURES & SCHORSINGEN
 # ═══════════════════════════════════════════════════════
-TRANSFERMARKT_SQUAD = "https://www.transfermarkt.nl/ajax-amsterdam/leistungsdaten/verein/610"
+AFC_AJAX_INFO_SQUAD = "https://www.afc-ajax.info/nl/seizoen/2026-2027/selectie"
+TRANSFERMARKT_SQUAD = "https://www.transfermarkt.nl/ajax-amsterdam/kader/verein/610"
 TRANSFERMARKT_INJURIES = "https://www.transfermarkt.nl/ajax-amsterdam/sperrenundverletzungen/verein/610"
 
 
 def _map_position(pos_text):
     t = (pos_text or "").lower()
-    if "keeper" in t or "doelman" in t:
+    if any(k in t for k in ("keeper", "doelman", "doel")):
         return "Keeper"
-    if "verdediger" in t or "back" in t:
+    if any(k in t for k in ("verdedig", "back", "centraal")):
         return "Verdediger"
-    if "middenveld" in t:
+    if any(k in t for k in ("middenveld", "controleur", "aanvallende midden")):
         return "Middenvelder"
     return "Aanvaller"
 
@@ -596,54 +597,105 @@ def _map_position(pos_text):
 def fetch_squad():
     players = []
     seen = set()
+
+    # 1. Primaire bron: AFC-Ajax.info (zoals oorspronkelijk)
     try:
-        page = fetch_html(TRANSFERMARKT_SQUAD, 20)
-        parser = _TMTableParser()
+        page = fetch_html(AFC_AJAX_INFO_SQUAD, 20)
+        parser = _SimpleTableParser()
         parser.feed(page)
-        for row in parser.rows:
-            cells = row["cells"]
-            if len(cells) < 7:
+        for table in parser.tables:
+            if len(table) < 5:
                 continue
-            num_txt = _tm_cell_text(cells[0]).strip()
-            if not re.fullmatch(r"\d{1,2}", num_txt):
+            headers = [c.lower() for c in table[0]]
+            if not any("naam" in h or "speler" in h or "wed" in h or "duels" in h for h in headers):
                 continue
-            name = _tm_player_name(cells[1]).strip()
-            if not name or name.lower() in seen:
-                continue
-            seen.add(name.lower())
 
-            pos_raw = _tm_cell_text(cells[1]).replace(name, "").strip()
-            position = _map_position(pos_raw)
+            cur_pos = "Aanvaller"
+            for row in table[1:]:
+                cells = [c.strip() for c in row if c.strip()]
+                if len(cells) == 1 and len(cells[0]) < 25:
+                    cur_pos = _map_position(cells[0])
+                    continue
+                if len(cells) < 4:
+                    continue
 
-            stats = []
-            minutes = 0
-            for c in cells[3:]:
-                t = _tm_cell_text(c).strip()
-                if t.endswith("'"):
-                    m_val = re.sub(r"[^\d]", "", t)
-                    minutes = int(m_val) if m_val else 0
-                elif re.fullmatch(r"\d{1,2}", t):
-                    stats.append(int(t))
+                num = 0
+                name = ""
+                if re.fullmatch(r"\d{1,2}", cells[0]):
+                    num = int(cells[0])
+                    name = cells[1]
+                    stat_cells = cells[2:]
+                else:
+                    name = cells[0]
+                    stat_cells = cells[1:]
 
-            games = stats[0] if len(stats) >= 1 else 0
-            goals = stats[1] if len(stats) >= 2 else 0
-            assists = stats[2] if len(stats) >= 3 else 0
-            yellow = stats[3] if len(stats) >= 4 else 0
-            red = stats[5] if len(stats) >= 6 else 0
+                if not name or len(name) < 3 or name.lower() in seen:
+                    continue
 
-            players.append({
-                "number": int(num_txt),
-                "name": name,
-                "position": position,
-                "games": games,
-                "goals": goals,
-                "assists": assists,
-                "yellow": yellow,
-                "red": red,
-                "minutes": minutes,
-            })
+                # Controleer of er een positie in de tekstkolommen staat
+                for sc in stat_cells[:2]:
+                    if any(k in sc.lower() for k in ("keeper", "doel", "verdedig", "middenveld", "aanval")):
+                        cur_pos = _map_position(sc)
+
+                nums = [int(re.sub(r"[^\d]", "", c)) for c in stat_cells if re.search(r"\d", c)]
+                if not nums:
+                    continue
+
+                seen.add(name.lower())
+                games = nums[0] if len(nums) >= 1 else 0
+                minutes = nums[1] if len(nums) >= 2 and nums[1] > 40 else 0
+                goals = nums[2] if len(nums) >= 3 else (nums[1] if len(nums) >= 2 and nums[1] <= 40 else 0)
+                assists = nums[3] if len(nums) >= 4 else 0
+                yellow = nums[4] if len(nums) >= 5 else 0
+                red = nums[5] if len(nums) >= 6 else 0
+
+                players.append({
+                    "number": num,
+                    "name": name,
+                    "position": cur_pos,
+                    "games": games,
+                    "goals": goals,
+                    "assists": assists,
+                    "yellow": yellow,
+                    "red": red,
+                    "minutes": minutes,
+                })
+            if len(players) >= 10:
+                break
     except Exception:
         pass
+
+    # 2. Fallback: Transfermarkt.nl selectiepagina (kader)
+    if len(players) < 8:
+        try:
+            page = fetch_html(TRANSFERMARKT_SQUAD, 20)
+            parser = _TMTableParser()
+            parser.feed(page)
+            for row in parser.rows:
+                cells = row["cells"]
+                if len(cells) < 4:
+                    continue
+                num_txt = _tm_cell_text(cells[0]).strip()
+                if not re.fullmatch(r"\d{1,2}", num_txt):
+                    continue
+                name = _tm_player_name(cells[1]).strip()
+                if not name or name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                pos_raw = _tm_cell_text(cells[1]).replace(name, "").strip()
+                players.append({
+                    "number": int(num_txt),
+                    "name": name,
+                    "position": _map_position(pos_raw),
+                    "games": 0,
+                    "goals": 0,
+                    "assists": 0,
+                    "yellow": 0,
+                    "red": 0,
+                    "minutes": 0,
+                })
+        except Exception:
+            pass
 
     team_games = max((p["games"] for p in players), default=0)
     return {"players": players, "team_games": team_games}
@@ -659,7 +711,7 @@ def fetch_ajax_injuries():
         parser.feed(page)
         for row in parser.rows:
             cells = row["cells"]
-            if len(cells) < 4:
+            if len(cells) < 3:
                 continue
             name = ""
             for c in cells[:3]:
@@ -670,11 +722,18 @@ def fetch_ajax_injuries():
             if not name or name.lower() in seen:
                 continue
 
-            texts = [_tm_cell_text(c).strip() for c in cells[1:]]
-            details = [
-                t for t in texts
-                if t and name.lower() not in t.lower() and not re.fullmatch(r"\d{1,2}", t)
-            ]
+            texts = [_tm_cell_text(c).strip() for c in cells]
+            details = []
+            for t in texts:
+                if not t or name.lower() in t.lower() or re.fullmatch(r"\d{1,2}", t):
+                    continue
+                # Sla positieteksten over
+                if t.lower() in ("keeper", "centrale verdediger", "linksback", "rechtsback",
+                                 "verdedigende middenvelder", "centrale middenvelder",
+                                 "aanvallende middenvelder", "linksbuiten", "rechtsbuiten", "spits"):
+                    continue
+                details.append(t)
+
             reason = details[0] if len(details) >= 1 else "Geblesseerd / Geschorst"
             until = ""
             for d in details[1:]:
@@ -695,7 +754,6 @@ def fetch_ajax_injuries():
     except Exception:
         pass
     return out
-
 
 # ═══════════════════════════════════════════════════════
 # 7. TRANSFERGERUCHTEN (TRANSFERMARKT.NL)

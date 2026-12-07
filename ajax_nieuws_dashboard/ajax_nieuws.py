@@ -176,13 +176,13 @@ def fetch_matches():
 
 
 KNVB_PROGRAM = "https://www.knvb.nl/competities/eredivisie/programma"
-KNVB_RESULTS = "https://www.knvb.nl/competities/eredivisie/uitslagen"
+EREDIVISIE_RESULTS = "https://eredivisie.nl/competitie/uitslagen/"
 
 EREDIVISIE_CLUBS = [
     "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "Excelsior", "FC Groningen",
     "FC Twente", "FC Utrecht", "Feyenoord", "Fortuna Sittard", "Go Ahead Eagles",
-    "N.E.C.", "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen", "Sparta Rotterdam",
-    "Telstar", "Willem II"
+    "N.E.C. Nijmegen", "N.E.C.", "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen",
+    "Sparta Rotterdam", "Telstar", "Willem II"
 ]
 
 
@@ -201,13 +201,14 @@ class TextCollector(HTMLParser):
 
 
 def _fetch_eredivisie_live_sportscore():
+    """Haal Eredivisie-wedstrijden op incl. eventuele live scores."""
     today = date.today()
     start_d = today - timedelta(days=5)
     end_d = today + timedelta(days=7)
 
     url = "https://sportscore.com/api/widget/events/?sport=football&slug=netherlands-eredivisie"
     req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.19)",
+        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.20)",
         "Accept": "application/json"
     })
     with urlopen(req, timeout=15) as resp:
@@ -273,17 +274,86 @@ def _fetch_eredivisie_live_sportscore():
         })
 
     out.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
-    if not out:
-        raise ValueError("Geen Eredivisie-duels voor deze periode gevonden")
     return out
 
 
-def _parse_knvb_list(url, mode="program"):
-    page = fetch_html(url, 25)
+def _fetch_eredivisie_recent_results():
+    """Haal de laatste speelronde-uitslagen op van eredivisie.nl/competitie/uitslagen/."""
+    page = fetch_html(EREDIVISIE_RESULTS, 20)
+    s = htmlmod.unescape(page)
+    s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span|/p|/a)\b[^>]*>', ' | ', s, flags=re.I)
+    s = re.sub(r'<[^>]+>', ' ', s)
+    text = re.sub(r'\s+', ' ', s)
+
+    clubs = sorted(set(EREDIVISIE_CLUBS), key=len, reverse=True)
+    club_alt = '(?:' + '|'.join(re.escape(c) for c in clubs) + ')'
+    months_alt = '|'.join(MONTHS.keys())
+
+    # Zoek datumkoppen zoals "zaterdag 5 december" of "5 december 2026"
+    date_re = re.compile(
+        rf'(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)?\s*(\d{{1,2}})\s+({months_alt})(?:\s+(\d{{4}}))?',
+        re.I
+    )
+    # Zoek wedstrijd + uitslag in verschillende mogelijke volgordes op eredivisie.nl
+    match_re = re.compile(
+        rf'({club_alt})\s*(?:\|\s*)*(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s*(?:\|\s*)*({club_alt})',
+        re.I
+    )
+
+    today = date.today()
+    out = []
+    seen = set()
+
+    for m in match_re.finditer(text):
+        home, hs, as_, away = m.groups()
+        if home.lower() == away.lower():
+            continue
+
+        # Zoek dichtstbijzijnde datum vóór deze wedstrijd in de tekst
+        before = text[max(0, m.start() - 500):m.start()]
+        d_hits = list(date_re.finditer(before))
+        d_iso = (today - timedelta(days=1)).isoformat()
+        if d_hits:
+            dh = d_hits[-1]
+            day_num = int(dh.group(1))
+            mon_num = MONTHS[dh.group(2).lower()]
+            yr_num = int(dh.group(3)) if dh.group(3) else today.year
+            try:
+                cand = date(yr_num, mon_num, day_num)
+                if cand > today + timedelta(days=7):
+                    cand = date(yr_num - 1, mon_num, day_num)
+                d_iso = cand.isoformat()
+            except ValueError:
+                pass
+
+        key = (home.lower(), away.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+
+        out.append({
+            "date": d_iso,
+            "time": "",
+            "home": home,
+            "away": away,
+            "score": f"{hs} - {as_}",
+            "state": "finished",
+            "status_label": "Eindstand",
+            "competition": "Eredivisie",
+            "ajax": "ajax" in home.lower() or "ajax" in away.lower()
+        })
+        if len(out) >= 9:
+            break
+
+    return out
+
+
+def _parse_knvb_program():
+    page = fetch_html(KNVB_PROGRAM, 25)
     collector = TextCollector()
     collector.feed(page)
     text = re.sub(r'\s+', ' ', htmlmod.unescape(' '.join(collector.parts)))
-    months = "januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december"
+    months = "|".join(MONTHS.keys())
     date_re = re.compile(r'(?i)(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+\d{1,2}\s+(?:' + months + r')\s+\d{4}')
     date_hits = list(date_re.finditer(text))
     if not date_hits:
@@ -291,28 +361,24 @@ def _parse_knvb_list(url, mode="program"):
 
     clubs = sorted(set(EREDIVISIE_CLUBS), key=len, reverse=True)
     team_alt = '(?:' + '|'.join(re.escape(x) for x in clubs) + ')'
-    if mode == "results":
-        fixture_re = re.compile(r'(' + team_alt + r')\s+(?:Image\s*)?(\d{1,2}\s*-\s*\d{1,2})\s+(?:Image\s*)?(' + team_alt + r')', re.I)
-    else:
-        fixture_re = re.compile(r'(' + team_alt + r')\s+(?:Image\s*)?(\d{1,2}:\d{2})\s+(?:Image\s*)?(' + team_alt + r')', re.I)
+    fixture_re = re.compile(r'(' + team_alt + r')\s+(?:Image\s*)?(\d{1,2}:\d{2})\s+(?:Image\s*)?(' + team_alt + r')', re.I)
 
     today = date.today()
-    min_date = today - timedelta(days=5) if mode == "results" else today
-    max_date = today if mode == "results" else today + timedelta(days=7)
-
+    limit_date = today + timedelta(days=7)
     out = []
     seen = set()
+
     for i, hit in enumerate(date_hits):
         date_label = hit.group(0)
         chunk = text[hit.end():date_hits[i + 1].start() if i + 1 < len(date_hits) else len(text)]
-        dm = re.search(r'(\d{1,2})\s+(januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december)\s+(\d{4})', date_label, re.I)
+        dm = re.search(r'(\d{1,2})\s+(' + months + r')\s+(\d{4})', date_label, re.I)
         if not dm:
             continue
         d = date(int(dm.group(3)), MONTHS[dm.group(2).lower()], int(dm.group(1)))
-        if not (min_date <= d <= max_date):
+        if not (today <= d <= limit_date):
             continue
         for m in fixture_re.finditer(chunk):
-            home, val, away = m.groups()
+            home, tm, away = m.groups()
             if home.lower() == "excelsior":
                 home = "Excelsior Rotterdam"
             if away.lower() == "excelsior":
@@ -321,35 +387,47 @@ def _parse_knvb_list(url, mode="program"):
             if key in seen:
                 continue
             seen.add(key)
-            val_clean = re.sub(r'\s+', ' ', val).strip()
             out.append({
                 "date": d.isoformat(),
-                "time": "" if mode == "results" else val_clean,
+                "time": tm,
                 "home": home,
                 "away": away,
-                "score": val_clean if mode == "results" else "",
-                "state": "finished" if mode == "results" else "upcoming",
-                "status_label": "Eindstand" if mode == "results" else val_clean,
+                "score": "",
+                "state": "upcoming",
+                "status_label": tm,
                 "competition": "Eredivisie",
                 "ajax": home.lower() == "ajax" or away.lower() == "ajax"
             })
+    out.sort(key=lambda x: (x["date"], x["time"], x["home"]))
     return out
 
 
 def fetch_eredivisie_program():
+    live_events = []
     try:
-        return _fetch_eredivisie_live_sportscore()
+        live_events = _fetch_eredivisie_live_sportscore()
     except Exception:
         pass
 
-    results = _parse_knvb_list(KNVB_RESULTS, mode="results")
-    upcoming = _parse_knvb_list(KNVB_PROGRAM, mode="program")
-    combined = results + upcoming
-    combined.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
-    if not combined:
-        raise ValueError("Geen Eredivisie-wedstrijden herkend")
-    return combined
+    upcoming = [e for e in live_events if e.get("state") in ("upcoming", "live")]
+    finished = [e for e in live_events if e.get("state") == "finished"]
 
+    if not upcoming:
+        try:
+            upcoming = _parse_knvb_program()
+        except Exception:
+            pass
+
+    if not finished:
+        try:
+            finished = _fetch_eredivisie_recent_results()
+        except Exception:
+            pass
+
+    combined = finished + upcoming
+    if not combined:
+        raise ValueError("Geen Eredivisie-wedstrijden of uitslagen gevonden")
+    return combined
 
 def _conference_rows_from_payload(payload):
     candidates = []

@@ -402,7 +402,7 @@
 
   /* ── TAB 2: STAND & PROGRAMMA ── */
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
-  .right-stack { display: flex; flex-direction: column; gap: 24px; }
+  .col-stack { display: flex; flex-direction: column; gap: 24px; }
   .full-table-card {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
   }
@@ -448,6 +448,57 @@
   .zone-el { border-left: 3px solid var(--blue); }
   .zone-po { border-left: 3px solid var(--amber); }
   .zone-deg { border-left: 3px solid var(--red); }
+
+  /* Topscorers tabel onder de stand */
+  .scorer-row {
+    display: grid;
+    grid-template-columns: 36px 1fr 135px 52px 58px;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .scorer-row.header {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-3);
+    letter-spacing: 0.5px;
+    background: var(--surface-2);
+  }
+  .scorer-row.is-ajax {
+    background: linear-gradient(90deg, rgba(210,18,46,0.16), rgba(210,18,46,0.06));
+    font-weight: 700;
+  }
+  .scorer-row:last-child { border-bottom: none; }
+  .scorer-row .sc-num {
+    text-align: center;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+  }
+  .scorer-row.header .sc-num {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+  }
+  .scorer-club {
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .scorer-badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 800;
+    font-size: 12.5px;
+    background: var(--surface-3);
+    color: white;
+  }
+  .scorer-row.is-ajax .scorer-badge {
+    background: var(--red-soft);
+    color: var(--red);
+  }
 
   /* Conference League legenda */
   .conference-legend {
@@ -604,6 +655,7 @@
     .hero-title { font-size: 18px; }
     .live-pill { display: none; }
     .match-list-item { grid-template-columns: 64px 1fr auto 1fr; font-size: 12px; padding: 11px 12px; }
+    .scorer-row { grid-template-columns: 30px 1fr 100px 44px 52px; padding: 9px 12px; }
   }
 </style>
 </head>
@@ -741,24 +793,38 @@
   <!-- ══════════════════════════════════════════════ -->
   <section class="tab-view" id="tab-wedstrijden">
     <div class="two-col">
-      <!-- LINKERKOLOM: Eredivisie Stand -->
-      <div>
-        <div class="sec-head">
-          <div class="sec-title"><div class="sec-accent"></div><h2>EREDIVISIE STAND 2026/27</h2></div>
-          <span class="sec-sub">Eredivisie.nl</span>
+      <!-- LINKERKOLOM: Eredivisie Stand + Topscorers (met tabwissel) -->
+      <div class="col-stack">
+        <div>
+          <div class="sec-head">
+            <div class="sec-title"><div class="sec-accent"></div><h2>EREDIVISIE STAND 2026/27</h2></div>
+            <span class="sec-sub">Eredivisie.nl</span>
+          </div>
+          <div class="full-table-card" id="fullStandTable"></div>
+          <div style="display:flex;gap:16px;margin-top:10px;font-size:11px;color:var(--text-3);flex-wrap:wrap;">
+            <span>🟢 Champions League</span>
+            <span>🔵 Europa League</span>
+            <span>🟡 Play-offs Europees</span>
+            <span>🔴 Degradatie</span>
+          </div>
         </div>
-        <div class="full-table-card" id="fullStandTable"></div>
-        <div style="display:flex;gap:16px;margin-top:10px;font-size:11px;color:var(--text-3);flex-wrap:wrap;">
-          <span>🟢 Champions League</span>
-          <span>🔵 Europa League</span>
-          <span>🟡 Play-offs Europees</span>
-          <span>🔴 Degradatie</span>
+
+        <!-- Blok 2 links: Topscorers met tabwissel (standaard Eredivisie) -->
+        <div>
+          <div class="sec-head">
+            <div class="sec-title"><div class="sec-accent"></div><h2 id="scorersTitle">TOPSCORERS EREDIVISIE</h2></div>
+            <div class="filter-bar" style="margin-bottom:0;">
+              <button class="filter-chip active" id="scBtnEre" onclick="setScorerMode('eredivisie')">Eredivisie</button>
+              <button class="filter-chip" id="scBtnAjaxGoals" onclick="setScorerMode('ajax_goals')">Ajax Goals</button>
+              <button class="filter-chip" id="scBtnAjaxAssists" onclick="setScorerMode('ajax_assists')">Ajax Assists</button>
+            </div>
+          </div>
+          <div class="full-table-card" id="topScorersTable"></div>
         </div>
       </div>
 
       <!-- RECHTERKOLOM: Komend programma + Uitslagen afgelopen weekend -->
-      <div class="right-stack">
-        <!-- Blok 1: Komend programma & Live scores -->
+      <div class="col-stack">
         <div>
           <div class="sec-head">
             <div class="sec-title"><div class="sec-accent"></div><h2 id="programTitle">EREDIVISIE PROGRAMMA & LIVE</h2></div>
@@ -770,7 +836,6 @@
           <div class="full-table-card" id="fullMatchList"></div>
         </div>
 
-        <!-- Blok 2: Uitslagen afgelopen weekend -->
         <div>
           <div class="sec-head">
             <div class="sec-title"><div class="sec-accent"></div><h2>UITSLAGEN AFGELOPEN WEEKEND</h2></div>
@@ -846,6 +911,8 @@ let STANDINGS_DATA = [];
 let AJAX_MATCHES = [];
 let KNVB_MATCHES = [];
 let PROGRAM_MODE = 'knvb';
+let EREDIVISIE_SCORERS = [];
+let SCORER_MODE = 'eredivisie'; // Standaard Eredivisie topscorers
 let CONFERENCE_DATA = [];
 let SQUAD_PLAYERS = [];
 let RUMOURS_DATA = { incoming: [], outgoing: [] };
@@ -858,11 +925,12 @@ async function loadAllData() {
   btn.classList.add('spinning');
 
   try {
-    const [newsRes, standRes, matchRes, knvbRes, confRes, squadRes, rumourRes] = await Promise.all([
+    const [newsRes, standRes, matchRes, knvbRes, scorersRes, confRes, squadRes, rumourRes] = await Promise.all([
       fetch('/api/news').then(r => r.json()).catch(() => ({})),
       fetch('/api/stand').then(r => r.json()).catch(() => ({})),
       fetch('/api/matches').then(r => r.json()).catch(() => ({})),
       fetch('/api/eredivisie-program').then(r => r.json()).catch(() => ({})),
+      fetch('/api/eredivisie-scorers').then(r => r.json()).catch(() => ({})),
       fetch('/api/conference-stand').then(r => r.json()).catch(() => ({})),
       fetch('/api/squad').then(r => r.json()).catch(() => ({})),
       fetch('/api/rumours').then(r => r.json()).catch(() => ({})),
@@ -873,6 +941,7 @@ async function loadAllData() {
     STANDINGS_DATA = standRes.stand || [];
     AJAX_MATCHES = matchRes.matches || [];
     KNVB_MATCHES = knvbRes.matches || [];
+    EREDIVISIE_SCORERS = scorersRes.scorers || [];
     CONFERENCE_DATA = confRes.stand || [];
     SQUAD_PLAYERS = squadRes.players || [];
     RUMOURS_DATA = {
@@ -899,6 +968,7 @@ async function loadAllData() {
     renderMiniStandings();
     renderMiniTransfers();
     renderFullStandings();
+    renderTopScorers();
     renderFullMatches();
     renderWeekendResults();
     renderConferenceLeague();
@@ -1162,6 +1232,89 @@ function renderFullStandings() {
   el.innerHTML = `<div class="table-scroll">${header + rows}</div>`;
 }
 
+function setScorerMode(mode) {
+  SCORER_MODE = mode;
+  document.getElementById('scBtnEre').classList.toggle('active', mode === 'eredivisie');
+  document.getElementById('scBtnAjaxGoals').classList.toggle('active', mode === 'ajax_goals');
+  document.getElementById('scBtnAjaxAssists').classList.toggle('active', mode === 'ajax_assists');
+
+  const titles = {
+    eredivisie: 'TOPSCORERS EREDIVISIE',
+    ajax_goals: 'AJAX TOPSCORERS (ALLE DUELS)',
+    ajax_assists: 'AJAX ASSISTS (ALLE DUELS)'
+  };
+  document.getElementById('scorersTitle').textContent = titles[mode] || 'TOPSCORERS';
+  renderTopScorers();
+}
+
+function renderTopScorers() {
+  const el = document.getElementById('topScorersTable');
+  if (!el) return;
+
+  if (SCORER_MODE === 'eredivisie') {
+    if (!EREDIVISIE_SCORERS.length) {
+      el.innerHTML = `<div class="empty-state">Eredivisie topscorers konden niet worden geladen.</div>`;
+      return;
+    }
+    const header = `
+      <div class="scorer-row header">
+        <span class="sc-num">#</span>
+        <span>SPELER</span>
+        <span>CLUB</span>
+        <span class="sc-num">GS</span>
+        <span class="sc-num">GOALS</span>
+      </div>`;
+    const rows = EREDIVISIE_SCORERS.slice(0, 10).map((s, idx) => {
+      const isAjax = s.ajax || isAjaxName(s.club);
+      return `
+        <div class="scorer-row ${isAjax ? 'is-ajax' : ''}">
+          <span class="sc-num" style="color:${isAjax ? 'var(--red)' : 'var(--text-3)'}">${s.rank || idx + 1}</span>
+          <span style="${isAjax ? 'color:var(--red);font-weight:800' : 'font-weight:600'}">${escHtml(s.name)}</span>
+          <span class="scorer-club" style="${isAjax ? 'color:white;font-weight:700' : ''}">${escHtml(s.club)}</span>
+          <span class="sc-num" style="color:var(--text-2)">${escHtml(s.games)}</span>
+          <span class="sc-num"><span class="scorer-badge">${escHtml(s.goals)}</span></span>
+        </div>`;
+    }).join('');
+    el.innerHTML = header + rows;
+    return;
+  }
+
+  // Ajax Goals of Ajax Assists uit /api/squad
+  const isGoals = SCORER_MODE === 'ajax_goals';
+  const list = [...SQUAD_PLAYERS]
+    .filter(p => (isGoals ? p.goals : p.assists) > 0)
+    .sort((a, b) => isGoals
+      ? (b.goals - a.goals || b.assists - a.assists || a.minutes - b.minutes)
+      : (b.assists - a.assists || b.goals - a.goals || a.minutes - b.minutes)
+    )
+    .slice(0, 10);
+
+  if (!list.length) {
+    el.innerHTML = `<div class="empty-state">Geen Ajax-${isGoals ? 'doelpunten' : 'assists'} geladen.</div>`;
+    return;
+  }
+
+  const header = `
+    <div class="scorer-row header">
+      <span class="sc-num">#</span>
+      <span>SPELER</span>
+      <span>POSITIE</span>
+      <span class="sc-num">GS</span>
+      <span class="sc-num">${isGoals ? 'GOALS' : 'ASSISTS'}</span>
+    </div>`;
+
+  const rows = list.map((p, idx) => `
+    <div class="scorer-row is-ajax">
+      <span class="sc-num" style="color:var(--red)">${idx + 1}</span>
+      <span style="font-weight:700;color:white">#${escHtml(p.number)} ${escHtml(p.name)}</span>
+      <span class="scorer-club">${escHtml(p.position)}</span>
+      <span class="sc-num" style="color:var(--text-2)">${escHtml(p.games)}</span>
+      <span class="sc-num"><span class="scorer-badge">${escHtml(isGoals ? p.goals : p.assists)}</span></span>
+    </div>`).join('');
+
+  el.innerHTML = header + rows;
+}
+
 function setProgramMode(mode) {
   PROGRAM_MODE = mode;
   document.getElementById('progBtnKnv').classList.toggle('active', mode === 'knvb');
@@ -1173,7 +1326,6 @@ function setProgramMode(mode) {
 
 function renderFullMatches() {
   const el = document.getElementById('fullMatchList');
-  // In Eredivisie-modus alleen komende & live wedstrijden (uitslagen staan in het blok eronder)
   const list = PROGRAM_MODE === 'knvb'
     ? KNVB_MATCHES.filter(m => m.state !== 'finished')
     : AJAX_MATCHES;

@@ -426,65 +426,35 @@ def fetch_eredivisie_program():
 
 
 def fetch_eredivisie_scorers():
-    """Haal Eredivisie topscorers op via SportScore widget API of VoetbalScore."""
+    """Haal Eredivisie topscorers op van VoetbalScore (statistieken) of Transfermarkt."""
     out = []
+    seen = set()
+
+    # 1. VoetbalScore /statistieken/eredivisie (plain HTML-tabel)
     try:
-        url = "https://sportscore.com/api/widget/top-players/?sport=football&slug=netherlands-eredivisie"
-        req = Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.23)",
-            "Accept": "application/json"
-        })
-        with urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-
-        items = (
-            payload.get("goals")
-            or payload.get("top_scorers")
-            or payload.get("players")
-            or payload.get("data")
-            or []
-        )
-        for idx, row in enumerate(items if isinstance(items, list) else [], start=1):
-            if not isinstance(row, dict):
-                continue
-            p_obj = row.get("player") or row
-            t_obj = row.get("team") or row.get("club") or {}
-            name = p_obj.get("name") if isinstance(p_obj, dict) else str(p_obj)
-            club = t_obj.get("name") if isinstance(t_obj, dict) else str(t_obj)
-            goals = row.get("goals") or row.get("value") or row.get("stat") or 0
-            assists = row.get("assists") or 0
-            games = row.get("appearances") or row.get("played") or row.get("matches") or "—"
-            if name and int(goals or 0) > 0:
-                out.append({
-                    "rank": idx,
-                    "name": str(name).strip(),
-                    "club": str(club).strip(),
-                    "goals": int(goals),
-                    "assists": int(assists or 0),
-                    "games": games,
-                    "ajax": "ajax" in str(club).lower()
-                })
-    except Exception:
-        pass
-
-    if not out:
         page = fetch_html(VOETBALSCORE_SCORERS, 20)
         parser = _SimpleTableParser()
         parser.feed(page)
         for table in parser.tables:
             if len(table) < 3:
                 continue
+            headers = [c.lower() for c in table[0]]
+            if not any("speler" in h or "naam" in h or "doelpunt" in h or "goals" in h for h in headers):
+                continue
             for row in table[1:]:
-                if len(row) < 3:
+                cells = [c.strip() for c in row if c.strip()]
+                if len(cells) < 3:
                     continue
-                nums = [int(c) for c in row if re.fullmatch(r'\d{1,2}', c.strip())]
-                texts = [c.strip() for c in row if len(c.strip()) >= 2 and not re.fullmatch(r'\d+', c.strip())]
+                nums = [int(c) for c in cells if re.fullmatch(r'\d{1,2}', c)]
+                texts = [c for c in cells if len(c) >= 2 and not re.fullmatch(r'\d+\.?', c)]
                 if len(texts) >= 2 and nums:
                     name = texts[0]
                     club = texts[1]
                     goals = nums[-1]
                     games = nums[-2] if len(nums) >= 2 and nums[-2] >= goals else "—"
-                    if goals > 0:
+                    key = name.lower()
+                    if goals > 0 and key not in seen:
+                        seen.add(key)
                         out.append({
                             "rank": len(out) + 1,
                             "name": name,
@@ -496,6 +466,52 @@ def fetch_eredivisie_scorers():
                         })
             if out:
                 break
+    except Exception:
+        pass
+
+    # 2. Fallback: Transfermarkt.nl Eredivisie topscorerslijst
+    if not out:
+        try:
+            page = fetch_html(TRANSFERMARKT_SCORERS, 20)
+            parser = _TMTableParser()
+            parser.feed(page)
+            for row in parser.rows:
+                cells = row["cells"]
+                if len(cells) < 6:
+                    continue
+                name = _tm_player_name(cells[1]).strip()
+                if not name:
+                    continue
+                club = _tm_club_name(cells[3]) if len(cells) > 3 else ""
+                if not club or club == "Onbekend":
+                    for c in cells[2:5]:
+                        cand = _tm_club_name(c)
+                        if cand != "Onbekend":
+                            club = cand
+                            break
+                nums = []
+                for c in cells[4:]:
+                    t = _tm_cell_text(c).strip()
+                    if re.fullmatch(r'\d{1,2}', t):
+                        nums.append(int(t))
+                if not nums:
+                    continue
+                goals = nums[-1]
+                games = nums[0] if len(nums) >= 2 else "—"
+                key = name.lower()
+                if goals > 0 and key not in seen:
+                    seen.add(key)
+                    out.append({
+                        "rank": len(out) + 1,
+                        "name": name,
+                        "club": club,
+                        "goals": goals,
+                        "assists": 0,
+                        "games": games,
+                        "ajax": "ajax" in club.lower()
+                    })
+        except Exception:
+            pass
 
     out.sort(key=lambda x: (-x["goals"], -x.get("assists", 0), x["name"]))
     for i, item in enumerate(out, start=1):

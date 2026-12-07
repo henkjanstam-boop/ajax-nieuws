@@ -410,7 +410,6 @@
     width: 100%;
   }
 
-  /* Horizontale scrollwrapper voor brede tabellen (zoals Conference League) */
   .table-scroll {
     width: 100%;
     overflow-x: auto;
@@ -452,7 +451,7 @@
   .fb-G { background: rgba(245,158,11,0.2); color: var(--amber); }
   .fb-V { background: rgba(210,18,46,0.25); color: #F87171; }
 
-  /* Zone kleurcodering voor Eredivisie & Conference League */
+  /* Zone kleurcodering */
   .zone-cl { border-left: 3px solid var(--green); }
   .zone-el { border-left: 3px solid var(--blue); }
   .zone-po { border-left: 3px solid var(--amber); }
@@ -578,7 +577,39 @@
     font-family: 'JetBrains Mono', monospace; font-size: 9.5px; color: var(--text-3);
   }
 
-  /* ── TAB 3: SELECTIE & STATISTIEKEN ── */
+  /* ── TAB 4: SELECTIE & STATISTIEKEN + BLESSURES ── */
+  .injuries-box {
+    background: rgba(210, 18, 46, 0.08);
+    border: 1px solid rgba(210, 18, 46, 0.32);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 24px;
+  }
+  .injuries-head {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 18px;
+    letter-spacing: 1.2px;
+    color: #F87171;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .injuries-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 10px;
+  }
+  .injury-item {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 13px;
+  }
+  .injury-name { font-size: 13.5px; font-weight: 700; color: white; }
+  .injury-reason { font-size: 12px; color: #F87171; margin-top: 2px; font-weight: 600; }
+  .injury-until { font-size: 11px; color: var(--text-3); margin-top: 3px; font-family: 'JetBrains Mono', monospace; }
+
   .pos-group { margin-bottom: 28px; }
   .pos-label {
     font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1.5px;
@@ -593,6 +624,7 @@
     transition: all 0.2s; position: relative; overflow: hidden;
   }
   .player-card:hover { border-color: rgba(210,18,46,0.4); transform: translateY(-2px); }
+  .player-card.is-injured { border-color: rgba(210, 18, 46, 0.35); }
   .player-num {
     position: absolute; right: 12px; top: 8px;
     font-family: 'Bebas Neue', sans-serif; font-size: 42px;
@@ -608,6 +640,16 @@
   }
   .player-name { font-size: 14px; font-weight: 700; }
   .player-nat { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+  .player-injury-pill {
+    margin-top: 5px;
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: rgba(210, 18, 46, 0.18);
+    color: #F87171;
+    font-size: 11px;
+    font-weight: 700;
+  }
   .player-stats {
     display: grid; grid-template-columns: repeat(4, 1fr);
     background: var(--surface-2); border-radius: 8px; padding: 8px 4px; text-align: center;
@@ -615,7 +657,7 @@
   .ps-val { font-family: 'JetBrains Mono', monospace; font-size: 13.5px; font-weight: 700; color: var(--text); }
   .ps-lbl { font-size: 9px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.5px; }
 
-  /* ── TAB 4: TRANSFERS ── */
+  /* ── TAB 5: TRANSFERS ── */
   .transfers-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
   .transfer-card {
     background: var(--surface); border: 1px solid var(--border);
@@ -872,7 +914,6 @@
   <!-- ══════════════════════════════════════════════ -->
   <section class="tab-view" id="tab-wedstrijden">
     <div class="two-col">
-      <!-- LINKERKOLOM: Eredivisie Stand + Topscorers (met tabwissel) -->
       <div class="col-stack">
         <div>
           <div class="sec-head">
@@ -888,7 +929,6 @@
           </div>
         </div>
 
-        <!-- Blok 2 links: Topscorers met tabwissel (standaard Eredivisie) -->
         <div>
           <div class="sec-head">
             <div class="sec-title"><div class="sec-accent"></div><h2 id="scorersTitle">TOPSCORERS EREDIVISIE</h2></div>
@@ -902,7 +942,6 @@
         </div>
       </div>
 
-      <!-- RECHTERKOLOM: Komend programma + Uitslagen afgelopen weekend -->
       <div class="col-stack">
         <div>
           <div class="sec-head">
@@ -943,13 +982,14 @@
   </section>
 
   <!-- ══════════════════════════════════════════════ -->
-  <!-- TAB 4: SELECTIE & STATISTIEKEN                 -->
+  <!-- TAB 4: SELECTIE & STATISTIEKEN + BLESSURES     -->
   <!-- ══════════════════════════════════════════════ -->
   <section class="tab-view" id="tab-selectie">
     <div class="sec-head">
       <div class="sec-title"><div class="sec-accent"></div><h2>SELECTIE AFC AJAX 2026/27</h2></div>
-      <span class="sec-sub" id="squadMeta">Live statistieken via AFC-Ajax.info</span>
+      <span class="sec-sub" id="squadMeta">Live statistieken &amp; blessures via Transfermarkt.nl</span>
     </div>
+    <div id="injuriesBanner"></div>
     <div id="squadContainer"></div>
   </section>
 
@@ -978,7 +1018,7 @@
 </main>
 
 <footer class="footer-bar">
-  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Headliner, VoetbalPrimeur, Ajax.nl, KNVB, Eredivisie.nl, AFC-Ajax.info, SportScore &amp; Transfermarkt
+  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Ajax Showtime, VoetbalPrimeur, VI, Ajax.nl, Eredivisie.nl, VoetbalScore &amp; Transfermarkt
 </footer>
 
 <script>
@@ -993,9 +1033,10 @@ let AJAX_MATCHES = [];
 let KNVB_MATCHES = [];
 let PROGRAM_MODE = 'knvb';
 let EREDIVISIE_SCORERS = [];
-let SCORER_MODE = 'eredivisie'; // Standaard Eredivisie topscorers
+let SCORER_MODE = 'eredivisie';
 let CONFERENCE_DATA = [];
 let SQUAD_PLAYERS = [];
+let INJURIES_DATA = [];
 let RUMOURS_DATA = { incoming: [], outgoing: [] };
 
 // ═══════════════════════════════════════════════════════
@@ -1006,7 +1047,7 @@ async function loadAllData() {
   btn.classList.add('spinning');
 
   try {
-    const [newsRes, standRes, matchRes, knvbRes, scorersRes, confRes, squadRes, rumourRes] = await Promise.all([
+    const [newsRes, standRes, matchRes, knvbRes, scorersRes, confRes, squadRes, injRes, rumourRes] = await Promise.all([
       fetch('/api/news').then(r => r.json()).catch(() => ({})),
       fetch('/api/stand').then(r => r.json()).catch(() => ({})),
       fetch('/api/matches').then(r => r.json()).catch(() => ({})),
@@ -1014,6 +1055,7 @@ async function loadAllData() {
       fetch('/api/eredivisie-scorers').then(r => r.json()).catch(() => ({})),
       fetch('/api/conference-stand').then(r => r.json()).catch(() => ({})),
       fetch('/api/squad').then(r => r.json()).catch(() => ({})),
+      fetch('/api/injuries').then(r => r.json()).catch(() => ({})),
       fetch('/api/rumours').then(r => r.json()).catch(() => ({})),
     ]);
 
@@ -1025,6 +1067,7 @@ async function loadAllData() {
     EREDIVISIE_SCORERS = scorersRes.scorers || [];
     CONFERENCE_DATA = confRes.stand || [];
     SQUAD_PLAYERS = squadRes.players || [];
+    INJURIES_DATA = injRes.injuries || [];
     RUMOURS_DATA = {
       incoming: rumourRes.incoming || [],
       outgoing: rumourRes.outgoing || []
@@ -1037,7 +1080,7 @@ async function loadAllData() {
 
     if (squadRes.team_games) {
       document.getElementById('squadMeta').textContent =
-        `Live statistieken via AFC-Ajax.info • ${squadRes.team_games} gespeelde teamduels`;
+        `Live statistieken & blessures via Transfermarkt.nl • ${squadRes.team_games} gespeelde teamduels`;
     }
 
     renderTicker();
@@ -1053,6 +1096,7 @@ async function loadAllData() {
     renderFullMatches();
     renderWeekendResults();
     renderConferenceLeague();
+    renderInjuries();
     renderSquad();
     renderTransfers();
   } catch (err) {
@@ -1360,7 +1404,6 @@ function renderTopScorers() {
     return;
   }
 
-  // Ajax Goals of Ajax Assists uit /api/squad
   const isGoals = SCORER_MODE === 'ajax_goals';
   const list = [...SQUAD_PLAYERS]
     .filter(p => (isGoals ? p.goals : p.assists) > 0)
@@ -1548,10 +1591,41 @@ function renderConferenceLeague() {
   el.innerHTML = `<div class="table-scroll">${header + rows}</div>`;
 }
 
+function findPlayerInjury(playerName) {
+  const norm = String(playerName || '').toLowerCase().trim();
+  const lastName = norm.split(' ').pop();
+  return INJURIES_DATA.find(inj => {
+    const iname = inj.name.toLowerCase().trim();
+    return iname === norm || (lastName.length >= 4 && iname.endsWith(lastName));
+  });
+}
+
+function renderInjuries() {
+  const el = document.getElementById('injuriesBanner');
+  if (!el) return;
+  if (!INJURIES_DATA.length) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = `
+    <div class="injuries-box">
+      <div class="injuries-head">🏥 BLESSURES &amp; SCHORSINGEN (${INJURIES_DATA.length})</div>
+      <div class="injuries-grid">
+        ${INJURIES_DATA.map(i => `
+          <div class="injury-item">
+            <div class="injury-name">${escHtml(i.name)}</div>
+            <div class="injury-reason">${escHtml(i.reason)}</div>
+            <div class="injury-until">Verwacht terug: ${escHtml(i.until)}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+}
+
 function renderSquad() {
   const el = document.getElementById('squadContainer');
   if (!SQUAD_PLAYERS.length) {
-    el.innerHTML = `<div class="empty-state">Selectie en statistieken konden niet worden geladen van AFC-Ajax.info.</div>`;
+    el.innerHTML = `<div class="empty-state">Selectie en statistieken konden niet worden geladen van Transfermarkt.nl.</div>`;
     return;
   }
 
@@ -1571,14 +1645,19 @@ function renderSquad() {
         <div class="squad-grid">
           ${players.map(p => {
             const initials = p.name.split(' ').map(n => n[0]).join('').slice(0,2);
+            const inj = findPlayerInjury(p.name);
+            const injBadge = inj
+              ? `<div class="player-injury-pill">🏥 ${escHtml(inj.reason)} (${escHtml(inj.until)})</div>`
+              : '';
             return `
-              <div class="player-card">
+              <div class="player-card ${inj ? 'is-injured' : ''}">
                 <div class="player-num">${escHtml(p.number)}</div>
                 <div class="player-top">
                   <div class="player-avatar">${escHtml(initials)}</div>
                   <div>
                     <div class="player-name">#${escHtml(p.number)} ${escHtml(p.name)}</div>
                     <div class="player-nat">${p.minutes} min • 🟨 ${p.yellow} • 🟥 ${p.red}</div>
+                    ${injBadge}
                   </div>
                 </div>
                 <div class="player-stats">

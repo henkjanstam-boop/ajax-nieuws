@@ -900,6 +900,48 @@ def _parse_tm_page(url, direction):
 
     return out
 
+TRANSFERMARKT_INJURIES = "https://www.transfermarkt.nl/ajax-amsterdam/sperrenundverletzungen/verein/610"
+
+
+def fetch_ajax_injuries():
+    """Haal actuele blessures en schorsingen van AFC Ajax op van Transfermarkt.nl."""
+    out = []
+    seen = set()
+    try:
+        page = fetch_html(TRANSFERMARKT_INJURIES, 20)
+        parser = _TMTableParser()
+        parser.feed(page)
+        for row in parser.rows:
+            cells = row["cells"]
+            if len(cells) < 4:
+                continue
+            name = ""
+            for c in cells[:3]:
+                cand = _tm_player_name(c).strip()
+                if cand:
+                    name = cand
+                    break
+            if not name or name.lower() in seen:
+                continue
+
+            texts = [_tm_cell_text(c).strip() for c in cells[1:]]
+            details = [t for t in texts if t and name.lower() not in t.lower() and not re.fullmatch(r'\d{1,2}', t)]
+            reason = details[0] if len(details) >= 1 else "Geblesseerd / Geschorst"
+            until = ""
+            for d in details[1:]:
+                if re.search(r'\d{1,2}[./-]\d{1,2}|\b(?:jan|feb|mrt|apr|mei|jun|jul|aug|sep|okt|nov|dec|onbekend)\b', d, re.I):
+                    until = d
+                    break
+
+            seen.add(name.lower())
+            out.append({
+                "name": name,
+                "reason": reason,
+                "until": until or "Onbekend"
+            })
+    except Exception:
+        pass
+    return out
 
 def fetch_transfermarkt_rumours():
     incoming = _parse_tm_page(TRANSFERMARKT_IN, "in")

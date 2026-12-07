@@ -702,10 +702,10 @@
         📰 Nieuws <span class="badge-count" id="newsCountBadge">0</span>
       </button>
       <button class="nav-pill" data-tab="wedstrijden" onclick="switchTab('wedstrijden')">
-        ⚽ Stand & Programma
+        ⚽ Stand &amp; Programma
       </button>
       <button class="nav-pill" data-tab="selectie" onclick="switchTab('selectie')">
-        👥 Selectie & Stats
+        👥 Selectie &amp; Stats
       </button>
       <button class="nav-pill" data-tab="transfers" onclick="switchTab('transfers')">
         🔄 Transfergeruchten
@@ -849,7 +849,7 @@
       <div class="col-stack">
         <div>
           <div class="sec-head">
-            <div class="sec-title"><div class="sec-accent"></div><h2 id="programTitle">EREDIVISIE PROGRAMMA & LIVE</h2></div>
+            <div class="sec-title"><div class="sec-accent"></div><h2 id="programTitle">EREDIVISIE PROGRAMMA &amp; LIVE</h2></div>
             <div class="filter-bar" style="margin-bottom:0;">
               <button class="filter-chip active" id="progBtnKnv" onclick="setProgramMode('knvb')">Eredivisie (komend)</button>
               <button class="filter-chip" id="progBtnAjax" onclick="setProgramMode('ajax')">Ajax schema</button>
@@ -919,7 +919,7 @@
 </main>
 
 <footer class="footer-bar">
-  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Headliner, VoetbalPrimeur, Ajax.nl, KNVB, Eredivisie.nl, AFC-Ajax.info, SportScore & Transfermarkt
+  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Headliner, VoetbalPrimeur, Ajax.nl, KNVB, Eredivisie.nl, AFC-Ajax.info, SportScore &amp; Transfermarkt
 </footer>
 
 <script>
@@ -1514,4 +1514,103 @@ function renderSquad() {
             const initials = p.name.split(' ').map(n => n[0]).join('').slice(0,2);
             return `
               <div class="player-card">
-                <div class="player
+                <div class="player-num">${escHtml(p.number)}</div>
+                <div class="player-top">
+                  <div class="player-avatar">${escHtml(initials)}</div>
+                  <div>
+                    <div class="player-name">#${escHtml(p.number)} ${escHtml(p.name)}</div>
+                    <div class="player-nat">${p.minutes} min • 🟨 ${p.yellow} • 🟥 ${p.red}</div>
+                  </div>
+                </div>
+                <div class="player-stats">
+                  <div><div class="ps-val">${p.games}</div><div class="ps-lbl">Duels</div></div>
+                  <div><div class="ps-val" style="color:var(--red)">${p.goals}</div><div class="ps-lbl">Goals</div></div>
+                  <div><div class="ps-val" style="color:var(--gold)">${p.assists}</div><div class="ps-lbl">Assists</div></div>
+                  <div><div class="ps-val">${p.minutes}</div><div class="ps-lbl">Min</div></div>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderTransfers() {
+  const incEl = document.getElementById('incomingRumours');
+  const outEl = document.getElementById('outgoingRumours');
+
+  const renderCard = (t, type) => {
+    const photo = t.photo
+      ? `<img class="tc-photo" src="${escHtml(t.photo)}" alt="" loading="lazy" onerror="this.style.display='none'">`
+      : '';
+    return `
+      <div class="transfer-card">
+        ${photo}
+        <span class="tc-badge tc-${type}">${type === 'in' ? 'NAAR AJAX' : 'VERTREK'}</span>
+        <div class="tc-body">
+          <div class="tc-name">${escHtml(t.name)}</div>
+          <div class="tc-detail">${type === 'in' ? 'Huidige club: ' : 'Mogelijke club: '}${escHtml(t.club)}${t.date ? ' • ' + escHtml(t.date) : ''}</div>
+        </div>
+        <div class="tc-right">
+          <div class="tc-amount">${escHtml(t.market)}</div>
+          ${t.rating && t.rating !== '—' ? `<div class="tc-rating">Kans: ${escHtml(t.rating)}</div>` : ''}
+        </div>
+      </div>`;
+  };
+
+  incEl.innerHTML = RUMOURS_DATA.incoming.length
+    ? RUMOURS_DATA.incoming.map(t => renderCard(t, 'in')).join('')
+    : `<div class="empty-state">Geen inkomende geruchten gevonden op Transfermarkt.</div>`;
+
+  outEl.innerHTML = RUMOURS_DATA.outgoing.length
+    ? RUMOURS_DATA.outgoing.map(t => renderCard(t, 'out')).join('')
+    : `<div class="empty-state">Geen uitgaande geruchten gevonden op Transfermarkt.</div>`;
+}
+
+// ═══════════════════════════════════════════════════════
+// HELPERS & NAVIGATIE
+// ═══════════════════════════════════════════════════════
+function switchTab(tabId) {
+  document.querySelectorAll('.tab-view').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.nav-pill').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + tabId).classList.add('active');
+  document.querySelector(`.nav-pill[data-tab="${tabId}"]`).classList.add('active');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function isAjaxName(name) {
+  return String(name || '').toLowerCase().includes('ajax');
+}
+
+function formatNlDate(iso) {
+  if (!iso || !iso.includes('-')) return iso || '';
+  const [y, m, d] = iso.split('-');
+  const months = ['jan','feb','mrt','apr','mei','jun','jul','aug','sep','okt','nov','dec'];
+  return `${parseInt(d, 10)} ${months[parseInt(m, 10) - 1] || m}`;
+}
+
+function formatNlFullDay(iso) {
+  if (!iso || !iso.includes('-')) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const days = ['Zondag','Maandag','Dinsdag','Woensdag','Donderdag','Vrijdag','Zaterdag'];
+  const months = ['januari','februari','maart','april','mei','juni','juli','augustus','september','oktober','november','december'];
+  return `${days[dt.getDay()]} ${d} ${months[m - 1]}`;
+}
+
+function escHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Init: volledige feed elke 5 min + live scores elke 60 sec
+loadAllData();
+setInterval(loadAllData, 5 * 60 * 1000);
+setInterval(refreshLiveScoresOnly, 60 * 1000);
+</script>
+</body>
+</html>

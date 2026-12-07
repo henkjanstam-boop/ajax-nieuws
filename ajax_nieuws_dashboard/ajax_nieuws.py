@@ -424,80 +424,86 @@ def fetch_eredivisie_program():
         raise ValueError("Geen Eredivisie-wedstrijden of uitslagen gevonden")
     return combined
 
+EREDIVISIE_SCORERS_URL = "https://eredivisie.nl/competitie/topscorers/"
+TRANSFERMARKT_SCORERS = "https://www.transfermarkt.nl/eredivisie/torschuetzenliste/wettbewerb/NL1"
+
 
 def fetch_eredivisie_scorers():
-    """Haal Eredivisie topscorers op van VoetbalScore (statistieken) of Transfermarkt."""
+    """Haal Eredivisie topscorers op van Transfermarkt.nl of Eredivisie.nl."""
     out = []
     seen = set()
 
-    # 1. VoetbalScore /statistieken/eredivisie (plain HTML-tabel)
+    # 1. Transfermarkt.nl Eredivisie topscorerslijst (zoekt flexibel over alle cellen in een rij)
     try:
-        page = fetch_html(VOETBALSCORE_SCORERS, 20)
-        parser = _SimpleTableParser()
+        page = fetch_html(TRANSFERMARKT_SCORERS, 20)
+        parser = _TMTableParser()
         parser.feed(page)
-        for table in parser.tables:
-            if len(table) < 3:
+        for row in parser.rows:
+            cells = row["cells"]
+            if len(cells) < 5:
                 continue
-            headers = [c.lower() for c in table[0]]
-            if not any("speler" in h or "naam" in h or "doelpunt" in h or "goals" in h for h in headers):
+
+            name = ""
+            club = ""
+            for c in cells:
+                if not name:
+                    cand_name = _tm_player_name(c).strip()
+                    if cand_name:
+                        name = cand_name
+                if not club or club == "Onbekend":
+                    cand_club = _tm_club_name(c)
+                    if cand_club and cand_club != "Onbekend":
+                        club = cand_club
+
+            if not name:
                 continue
-            for row in table[1:]:
-                cells = [c.strip() for c in row if c.strip()]
-                if len(cells) < 3:
-                    continue
-                nums = [int(c) for c in cells if re.fullmatch(r'\d{1,2}', c)]
-                texts = [c for c in cells if len(c) >= 2 and not re.fullmatch(r'\d+\.?', c)]
-                if len(texts) >= 2 and nums:
-                    name = texts[0]
-                    club = texts[1]
-                    goals = nums[-1]
-                    games = nums[-2] if len(nums) >= 2 and nums[-2] >= goals else "—"
-                    key = name.lower()
-                    if goals > 0 and key not in seen:
-                        seen.add(key)
-                        out.append({
-                            "rank": len(out) + 1,
-                            "name": name,
-                            "club": club,
-                            "goals": goals,
-                            "assists": 0,
-                            "games": games,
-                            "ajax": "ajax" in club.lower()
-                        })
-            if out:
-                break
+
+            nums = []
+            for c in cells[3:]:
+                t = _tm_cell_text(c).strip()
+                if re.fullmatch(r'\d{1,2}', t):
+                    nums.append(int(t))
+
+            if not nums:
+                continue
+
+            goals = nums[-1]
+            games = nums[0] if len(nums) >= 2 and nums[0] >= goals else "—"
+            key = name.lower()
+            if goals > 0 and key not in seen:
+                seen.add(key)
+                out.append({
+                    "rank": len(out) + 1,
+                    "name": name,
+                    "club": club or "Eredivisie",
+                    "goals": goals,
+                    "assists": 0,
+                    "games": games,
+                    "ajax": "ajax" in (club or "").lower()
+                })
     except Exception:
         pass
 
-    # 2. Fallback: Transfermarkt.nl Eredivisie topscorerslijst
+    # 2. Fallback: eredivisie.nl/competitie/topscorers/ op basis van bekende clubnamen
     if not out:
         try:
-            page = fetch_html(TRANSFERMARKT_SCORERS, 20)
-            parser = _TMTableParser()
-            parser.feed(page)
-            for row in parser.rows:
-                cells = row["cells"]
-                if len(cells) < 6:
+            page = fetch_html(EREDIVISIE_SCORERS_URL, 20)
+            s = htmlmod.unescape(page)
+            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span|/p|/a)\b[^>]*>', ' | ', s, flags=re.I)
+            s = re.sub(r'<[^>]+>', ' ', s)
+            text = re.sub(r'\s+', ' ', s)
+
+            clubs = sorted(set(EREDIVISIE_CLUBS), key=len, reverse=True)
+            club_alt = '(?:' + '|'.join(re.escape(c) for c in clubs) + ')'
+            pat = re.compile(
+                rf'([A-ZÀ-Ý][A-Za-zÀ-ÿ\'\-\.\s]{{2,32}}?)\s*\|\s*({club_alt})\s*\|\s*(\d{{1,2}})',
+                re.I
+            )
+            for m in pat.finditer(text):
+                name, club, goals_s = [x.strip() for x in m.groups()]
+                goals = int(goals_s)
+                if len(name) < 4 or any(w in name.lower() for w in ("stand", "speler", "club", "doelpunt", "positie")):
                     continue
-                name = _tm_player_name(cells[1]).strip()
-                if not name:
-                    continue
-                club = _tm_club_name(cells[3]) if len(cells) > 3 else ""
-                if not club or club == "Onbekend":
-                    for c in cells[2:5]:
-                        cand = _tm_club_name(c)
-                        if cand != "Onbekend":
-                            club = cand
-                            break
-                nums = []
-                for c in cells[4:]:
-                    t = _tm_cell_text(c).strip()
-                    if re.fullmatch(r'\d{1,2}', t):
-                        nums.append(int(t))
-                if not nums:
-                    continue
-                goals = nums[-1]
-                games = nums[0] if len(nums) >= 2 else "—"
                 key = name.lower()
                 if goals > 0 and key not in seen:
                     seen.add(key)
@@ -507,13 +513,13 @@ def fetch_eredivisie_scorers():
                         "club": club,
                         "goals": goals,
                         "assists": 0,
-                        "games": games,
+                        "games": "—",
                         "ajax": "ajax" in club.lower()
                     })
         except Exception:
             pass
 
-    out.sort(key=lambda x: (-x["goals"], -x.get("assists", 0), x["name"]))
+    out.sort(key=lambda x: (-x["goals"], x["name"]))
     for i, item in enumerate(out, start=1):
         item["rank"] = i
     return out[:12]

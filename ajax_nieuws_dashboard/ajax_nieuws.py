@@ -176,7 +176,7 @@ def fetch_matches():
 
 
 KNVB_PROGRAM = "https://www.knvb.nl/competities/eredivisie/programma"
-EREDIVISIE_RESULTS = "https://eredivisie.nl/competitie/uitslagen/"
+VOETBALSCORE_RESULTS = "https://voetbalscore.nl/uitslagen/eredivisie"
 
 EREDIVISIE_CLUBS = [
     "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "Excelsior", "FC Groningen",
@@ -208,7 +208,7 @@ def _fetch_eredivisie_live_sportscore():
 
     url = "https://sportscore.com/api/widget/events/?sport=football&slug=netherlands-eredivisie"
     req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.21)",
+        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.22)",
         "Accept": "application/json"
     })
     with urlopen(req, timeout=15) as resp:
@@ -278,10 +278,6 @@ def _fetch_eredivisie_live_sportscore():
 
 
 def _fetch_eredivisie_recent_results():
-   VOETBALSCORE_RESULTS = "https://voetbalscore.nl/uitslagen/eredivisie"
-
-
-def _fetch_eredivisie_recent_results():
     """Haal de laatste speelronde-uitslagen op uit de statische HTML-tabellen van voetbalscore.nl."""
     page = fetch_html(VOETBALSCORE_RESULTS, 20)
     s = htmlmod.unescape(page)
@@ -297,7 +293,6 @@ def _fetch_eredivisie_recent_results():
         rf'(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+(\d{{1,2}})\s+({months_alt})\s+(\d{{4}})',
         re.I
     )
-    # VoetbalScore-tabelrij: | 14:30 | Ajax | FC Utrecht | 4 - 0 |
     row_re = re.compile(
         rf'(\d{{1,2}}:\d{{2}})\s*\|\s*({club_alt})\s*\|\s*({club_alt})\s*\|\s*(\d{{1,2}})\s*-\s*(\d{{1,2}})',
         re.I
@@ -344,59 +339,6 @@ def _fetch_eredivisie_recent_results():
         })
 
     out.sort(key=lambda x: (x["date"], x["time"]), reverse=True)
-    return out[:9]
-            if out:
-                break
-        except Exception:
-            continue
-
-    if not out:
-        try:
-            page = fetch_html(EREDIVISIE_RESULTS, 20)
-            s = htmlmod.unescape(page)
-            s = re.sub(r'<[^>]+>', ' ', s)
-            text = re.sub(r'\s+', ' ', s)
-            clubs = sorted(set(EREDIVISIE_CLUBS), key=len, reverse=True)
-            club_alt = '(?:' + '|'.join(re.escape(c) for c in clubs) + ')'
-            pat1 = re.compile(rf'({club_alt})\s+(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s+({club_alt})', re.I)
-            pat2 = re.compile(rf'({club_alt})\s+({club_alt})\s+(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})', re.I)
-            for m in pat1.finditer(text):
-                home, hs, as_, away = m.groups()
-                key = (home.lower(), away.lower())
-                if home.lower() != away.lower() and key not in seen:
-                    seen.add(key)
-                    out.append({
-                        "date": (today - timedelta(days=1)).isoformat(),
-                        "time": "",
-                        "home": home,
-                        "away": away,
-                        "score": f"{hs} - {as_}",
-                        "state": "finished",
-                        "status_label": "Eindstand",
-                        "competition": "Eredivisie",
-                        "ajax": "ajax" in home.lower() or "ajax" in away.lower()
-                    })
-            if not out:
-                for m in pat2.finditer(text):
-                    home, away, hs, as_ = m.groups()
-                    key = (home.lower(), away.lower())
-                    if home.lower() != away.lower() and key not in seen:
-                        seen.add(key)
-                        out.append({
-                            "date": (today - timedelta(days=1)).isoformat(),
-                            "time": "",
-                            "home": home,
-                            "away": away,
-                            "score": f"{hs} - {as_}",
-                            "state": "finished",
-                            "status_label": "Eindstand",
-                            "competition": "Eredivisie",
-                            "ajax": "ajax" in home.lower() or "ajax" in away.lower()
-                        })
-        except Exception:
-            pass
-
-    out.sort(key=lambda x: (x["date"], x["time"] or "00:00"), reverse=True)
     return out[:9]
 
 
@@ -471,7 +413,10 @@ def fetch_eredivisie_program():
             pass
 
     if not finished:
-        finished = _fetch_eredivisie_recent_results()
+        try:
+            finished = _fetch_eredivisie_recent_results()
+        except Exception:
+            pass
 
     combined = finished + upcoming
     if not combined:
@@ -518,7 +463,7 @@ def _conference_rows_from_payload(payload):
 def fetch_conference_stand():
     url = "https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
     req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.21)",
+        "User-Agent": "Mozilla/5.0 (compatible; AjaxNieuwsDashboard/6.22)",
         "Accept": "application/json"
     })
     with urlopen(req, timeout=18) as response:

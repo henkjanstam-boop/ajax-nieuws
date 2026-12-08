@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime, timedelta
 
-VERSION = "v3.4"
+VERSION = "v3.5"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -444,61 +444,38 @@ def _parse_ajax_html(page):
     return out
 
 
-def _parse_voetbal_com(raw_html):
-    """Leest exacte datums (DD.MM.YYYY), tijden (HH:MM) en standen uit voetbal.com."""
-    lookup = {}
-    if not raw_html:
-        return lookup
-    try:
-        parser = _SimpleTableParser()
-        parser.feed(raw_html)
-        last_date = ""
-        for table in parser.tables:
-            for row in table:
-                joined = " ".join(row)
-                dm = re.search(r'\b(\d{2})\.(\d{2})\.(\d{4})\b', joined)
-                if dm:
-                    dd, mm, yy = dm.groups()
-                    try:
-                        last_date = date(int(yy), int(mm), int(dd)).isoformat()
-                    except ValueError:
-                        pass
-                tm = _extract_kickoff_time(joined)
-                clubs_found = []
-                for cell in row:
-                    c_norm = _normalize_club(cell)
-                    if c_norm in EREDIVISIE_CLUBS or any(c_norm.lower() == _normalize_club(x).lower() for x in EREDIVISIE_CLUBS):
-                        if c_norm not in clubs_found:
-                            clubs_found.append(c_norm)
-                if len(clubs_found) >= 2:
-                    h, a = clubs_found[0], clubs_found[1]
-                    info = lookup.setdefault((h.lower(), a.lower()), {})
-                    if last_date:
-                        info["date"] = last_date
-                    if tm:
-                        info["time"] = tm
-                    sc = re.search(r'\b(\d{1,2})\s*:\s*(\d{1,2})\b', joined)
-                    if sc:
-                        x1, x2 = int(sc.group(1)), int(sc.group(2))
-                        if not (x1 >= 11 and x2 in (0, 15, 30, 45)) and x1 <= 12 and x2 <= 12:
-                            info["score"] = f"{x1} - {x2}"
-    except Exception:
-        pass
-    return lookup
-
-
 def _parse_nos_teletekst(raw_jsons):
     """Leest exacte Nederlandse Eredivisie-programma's & uitslagen uit NOS Teletekst 818/819."""
     lookup = {}
-    tt_aliases = {
-        "ajax": "Ajax", "psv": "PSV", "feyenoord": "Feyenoord", "az": "AZ",
-        "nec": "N.E.C. Nijmegen", "heerenveen": "sc Heerenveen", "sparta": "Sparta Rotterdam",
-        "excelsior": "Excelsior Rotterdam", "telstar": "Telstar", "willem ii": "Willem II",
-        "pec zwolle": "PEC Zwolle", "go ahead eagles": "Go Ahead Eagles", "go ahead": "Go Ahead Eagles",
-        "fortuna sittard": "Fortuna Sittard", "fortuna": "Fortuna Sittard",
-        "fc utrecht": "FC Utrecht", "fc twente": "FC Twente", "fc groningen": "FC Groningen",
-        "ado den haag": "ADO Den Haag", "sc cambuur": "SC Cambuur", "cambuur": "SC Cambuur"
-    }
+    tt_aliases = [
+        ("go ahead eagles", "Go Ahead Eagles"),
+        ("sparta rotterdam", "Sparta Rotterdam"),
+        ("fortuna sittard", "Fortuna Sittard"),
+        ("sc heerenveen", "sc Heerenveen"),
+        ("fc groningen", "FC Groningen"),
+        ("ado den haag", "ADO Den Haag"),
+        ("fc utrecht", "FC Utrecht"),
+        ("sc cambuur", "SC Cambuur"),
+        ("pec zwolle", "PEC Zwolle"),
+        ("fc twente", "FC Twente"),
+        ("heerenveen", "sc Heerenveen"),
+        ("excelsior", "Excelsior Rotterdam"),
+        ("feyenoord", "Feyenoord"),
+        ("willem ii", "Willem II"),
+        ("go ahead", "Go Ahead Eagles"),
+        ("groningen", "FC Groningen"),
+        ("cambuur", "SC Cambuur"),
+        ("fortuna", "Fortuna Sittard"),
+        ("utrecht", "FC Utrecht"),
+        ("telstar", "Telstar"),
+        ("sparta", "Sparta Rotterdam"),
+        ("twente", "FC Twente"),
+        ("ajax", "Ajax"),
+        ("psv", "PSV"),
+        ("nec", "N.E.C. Nijmegen"),
+        ("ado", "ADO Den Haag"),
+        ("az", "AZ"),
+    ]
     month_alt = "|".join(MONTHS.keys())
     today_yr = date.today().year
 
@@ -508,8 +485,9 @@ def _parse_nos_teletekst(raw_jsons):
         try:
             obj = json.loads(raw)
             content = obj.get("content") or ""
-            txt = clean(content)
-            lines = [ln.strip() for ln in re.sub(r'<[^>]+>', '\n', htmlmod.unescape(content)).splitlines() if ln.strip()]
+            # Vervang HTML-tags door spaties (NOOIT door \n, zodat elke teletekstregel 1 regel blijft!)
+            stripped = re.sub(r'<[^>]+>', ' ', htmlmod.unescape(content))
+            lines = [re.sub(r'\s+', ' ', ln).strip() for ln in stripped.splitlines() if ln.strip()]
             cur_date = ""
             for ln in lines:
                 dm = re.search(rf'\b(\d{{1,2}})\s+({month_alt})\b', ln, re.I)
@@ -521,11 +499,11 @@ def _parse_nos_teletekst(raw_jsons):
                         pass
 
                 found = []
-                for alias, norm in tt_aliases.items():
-                    m_a = re.search(rf'(?:^|\s){re.escape(alias)}(?:\s|$|-)', ln, re.I)
-                    if m_a:
+                for alias, norm in tt_aliases:
+                    for m_a in re.finditer(rf'(?<![a-z]){re.escape(alias)}(?![a-z])', ln, re.I):
                         found.append((m_a.start(), norm))
                 found.sort(key=lambda x: x[0])
+
                 ordered = []
                 for _, cname in found:
                     if cname not in ordered:
@@ -539,7 +517,7 @@ def _parse_nos_teletekst(raw_jsons):
                     tm = _extract_kickoff_time(ln)
                     if tm:
                         info["time"] = tm
-                    sc = re.search(r'\b(\d{1,2})\s*-\s*(\d{1,2})\b', ln)
+                    sc = re.search(r'(?<!\d)(\d{1,2})\s*-\s*(\d{1,2})(?!\d)', ln)
                     if sc:
                         x1, x2 = int(sc.group(1)), int(sc.group(2))
                         if x1 <= 12 and x2 <= 12:
@@ -552,18 +530,20 @@ def _parse_nos_teletekst(raw_jsons):
 def _build_eredivisie_program():
     today = date.today()
     saison_id = today.year if today.month >= 7 else today.year - 1
-    season_slug = f"{saison_id}-{saison_id + 1}"
 
     tm_main_url = "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
-    vcom_url = f"https://www.voetbal.com/alle_wedstrijden/ned-eredivisie-{season_slug}/"
+    tm_full_url = f"https://www.transfermarkt.nl/eredivisie/gesamtspielplan/wettbewerb/NL1/saison_id/{saison_id}"
     tt818_url = "https://teletekst-data.nos.nl/json/818"
     tt819_url = "https://teletekst-data.nos.nl/json/819"
 
-    # Stap 1: Haal alle bronnen parallel op (max 6 sec)
-    pages = _fetch_many([tm_main_url, vcom_url, tt818_url, tt819_url, AJAX_MATCHES], timeout=6)
+    # Stap 1: Haal Transfermarkt speelronde, gesamtspeelplan, NOS Teletekst 818/819 en Ajax.nl parallel op
+    pages = _fetch_many([tm_main_url, tm_full_url, tt818_url, tt819_url, AJAX_MATCHES], timeout=6)
 
-    vcom_lookup = _parse_voetbal_com(pages.get(vcom_url, ""))
     tt_lookup = _parse_nos_teletekst([pages.get(tt818_url, ""), pages.get(tt819_url, "")])
+    full_lookup = {
+        (m["home"].lower(), m["away"].lower()): m
+        for m in _parse_tm_html(pages.get(tm_full_url, ""))
+    }
 
     all_matches = []
     seen = set()
@@ -605,10 +585,10 @@ def _build_eredivisie_program():
         except Exception:
             pass
 
-    # Stap 3: Verrijk met voetbal.com + NOS Teletekst (exacte Nederlandse datums, aftraptijden & standen)
+    # Stap 3: Verrijk met Transfermarkt gesamtspeelplan & NOS Teletekst 818/819
     for m in all_matches:
         key = (m["home"].lower(), m["away"].lower())
-        for src_lookup in (vcom_lookup, tt_lookup):
+        for src_lookup in (full_lookup, tt_lookup):
             hit = src_lookup.get(key)
             if not hit:
                 continue
@@ -644,7 +624,7 @@ def _build_eredivisie_program():
                 m["time"] = hit["time"]
                 m["kickoff"] = hit["time"]
 
-    # Stap 5: Voorkom dat een gespeeld duel zonder datum per ongeluk een toekomstige datum krijgt
+    # Stap 5: Vangnet voor eventuele ontbrekende datums
     finished_dates = sorted(m["date"] for m in all_matches if m.get("score") and m.get("date"))
     upcoming_dates = sorted(m["date"] for m in all_matches if not m.get("score") and m.get("date"))
     for m in all_matches:

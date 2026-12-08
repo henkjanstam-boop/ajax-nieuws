@@ -742,8 +742,9 @@
     .hero-title { font-size: 18px; }
     .live-pill { display: none; }
 
-    /* Compacte Eredivisie-stand zonder DV, DT en VORM zodat alles op 1 scherm past */
-    #fullStandTable .stand-row {
+    /* Compacte Eredivisie- & Conference League-stand zonder DV, DT en VORM zodat alles op 1 scherm past */
+    #fullStandTable .stand-row,
+    #conferenceLeagueTable .stand-row {
       min-width: 0;
       width: 100%;
       grid-template-columns: 24px 1fr 26px 24px 24px 24px 34px 34px;
@@ -753,11 +754,19 @@
     #fullStandTable .stand-row > span:nth-child(7),
     #fullStandTable .stand-row > span:nth-child(8),
     #fullStandTable .stand-row > span:nth-child(10),
-    #fullStandTable .stand-row > .form-badges {
+    #fullStandTable .stand-row > .form-badges,
+    #conferenceLeagueTable .stand-row > span:nth-child(7),
+    #conferenceLeagueTable .stand-row > span:nth-child(8),
+    #conferenceLeagueTable .stand-row > span:nth-child(10),
+    #conferenceLeagueTable .stand-row > .form-badges {
       display: none;
     }
-    #fullStandTable .stand-row > span:not(:nth-child(2)) {
+    #fullStandTable .stand-row > span:not(:nth-child(2)),
+    #conferenceLeagueTable .stand-row > span:not(:nth-child(2)) {
       font-size: 11px;
+    }
+    #conferenceLeagueTable .table-scroll {
+      overflow-x: hidden;
     }
 
     /* Compacte Topscorers zonder horizontale overflow */
@@ -1757,15 +1766,13 @@ loadAllData();
 setInterval(loadAllData, 5 * 60 * 1000);
 setInterval(refreshLiveScoresOnly, 60 * 1000);
 </script>
-</body>
-</html>
 
 <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js').catch(() => {});
-      });
-    }
-  </script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+    });
+  }
+</script>
 </body>
 </html>

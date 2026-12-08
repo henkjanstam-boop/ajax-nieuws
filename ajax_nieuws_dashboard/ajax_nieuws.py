@@ -4,9 +4,9 @@ from urllib.parse import urlparse, urljoin
 from urllib.request import Request, urlopen
 import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
-from datetime import date, timedelta
+from datetime import date, datetime
 
-VERSION = "v2.2"
+VERSION = "v2.3"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -137,11 +137,248 @@ def featured_voetbalprimeur(items):
     return None
 
 
-AJAX_MATCHES = "https://www.ajax.nl/wedstrijden"
 MONTHS = {
-    "januari": 1, "februari": 2, "maart": 3, "april": 4, "mei": 5, "juni": 6,
-    "juli": 7, "augustus": 8, "september": 9, "oktober": 10, "november": 11, "december": 12
+    "januari": 1, "jan": 1, "februari": 2, "feb": 2, "maart": 3, "mrt": 3,
+    "april": 4, "apr": 4, "mei": 5, "juni": 6, "jun": 6, "juli": 7, "jul": 7,
+    "augustus": 8, "aug": 8, "september": 9, "sep": 9, "oktober": 10, "okt": 10,
+    "november": 11, "nov": 11, "december": 12, "dec": 12
 }
+
+EREDIVISIE_CLUBS = [
+    "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "Excelsior", "FC Groningen",
+    "FC Twente", "FC Utrecht", "Feyenoord", "Fortuna Sittard", "Go Ahead Eagles",
+    "N.E.C. Nijmegen", "NEC", "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen",
+    "Heerenveen", "Sparta Rotterdam", "Sparta", "Telstar", "Willem II"
+]
+
+
+def _parse_nl_date(day_str, month_str, year_str=""):
+    m_num = MONTHS.get(month_str.lower().rstrip("."))
+    if not m_num:
+        return ""
+    today = date.today()
+    yr = int(year_str) if year_str else today.year
+    if not year_str:
+        # Seizoensovergang aug-dec vs jan-mei
+        if today.month >= 7 and m_num <= 6:
+            yr += 1
+        elif today.month <= 6 and m_num >= 7:
+            yr -= 1
+    try:
+        return date(yr, m_num, int(day_str)).isoformat()
+    except ValueError:
+        return ""
+
+
+def fetch_eredivisie_program():
+    out = []
+    seen = set()
+    club_alt = "|".join(re.escape(c) for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True))
+    month_alt = "|".join(re.escape(m) for m in sorted(MONTHS.keys(), key=len, reverse=True))
+
+    # Bron 1: Eredivisie.nl programma & uitslagen
+    for url in (
+        "https://eredivisie.nl/competitie/programma-uitslagen/",
+        "https://nos.nl/voetbal/eredivisie/programma-en-uitslagen"
+    ):
+        try:
+            page = fetch_html(url, 15)
+            s = htmlmod.unescape(page)
+            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span|/p|/a)\b[^>]*>', ' | ', s, flags=re.I)
+            s = re.sub(r'<[^>]+>', ' ', s)
+            text = re.sub(r'\s+', ' ', s)
+
+            # Zoek datumkoppen en wedstrijden (zowel uitslag "2 - 1" als tijd "14:30")
+            pat = re.compile(
+                rf'(?:(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?[^|]{{0,40}}\|\s*)?'
+                rf'({club_alt})\s*\|\s*'
+                rf'(?:(\d{{1,2}}\s*-\s*\d{{1,2}})|(\d{{2}}:\d{{2}}))\s*\|\s*'
+                rf'({club_alt})',
+                re.I
+            )
+            current_date = date.today().isoformat()
+            for m in pat.finditer(text):
+                ds, ms, ys, home, score, tm, away = m.groups()
+                if ds and ms:
+                    parsed = _parse_nl_date(ds, ms, ys or "")
+                    if parsed:
+                        current_date = parsed
+                home = home.strip()
+                away = away.strip()
+                if home.lower() == away.lower():
+                    continue
+                score_clean = re.sub(r'\s+', ' ', score).strip() if score else ""
+                time_clean = tm.strip() if tm else ""
+                key = (home.lower(), away.lower(), score_clean or time_clean)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({
+                    "date": current_date,
+                    "time": time_clean,
+                    "home": home,
+                    "away": away,
+                    "score": score_clean,
+                    "competition": "Eredivisie",
+                    "status": "Eindstand" if score_clean else "Binnenkort"
+                })
+            if len(out) >= 6:
+                break
+        except Exception:
+            continue
+
+    # Bron 2: Transfermarkt Eredivisie speelronde indien bovenstaande minder dan 6 duels gaf
+    if len(out) < 6:
+        try:
+            page = fetch_html("https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1", 15)
+            parser = _TMTableParser()
+            parser.feed(page)
+            current_date = date.today().isoformat()
+            for row in parser.rows:
+                texts = [_tm_cell_text(c) for c in row["cells"] if _tm_cell_text(c)]
+                joined = " | ".join(texts)
+                dm = re.search(r'(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})', joined)
+                if dm:
+                    dd, mm, yy = dm.groups()
+                    yy = f"20{yy}" if len(yy) == 2 else yy
+                    try:
+                        current_date = date(int(yy), int(mm), int(dd)).isoformat()
+                    except ValueError:
+                        pass
+                found_clubs = []
+                for t in texts:
+                    for c in EREDIVISIE_CLUBS:
+                        if c.lower() == t.lower() or (len(c) > 3 and c.lower() in t.lower()):
+                            if c not in found_clubs:
+                                found_clubs.append(c)
+                if len(found_clubs) >= 2:
+                    sm = re.search(r'\b(\d{1,2}:\d{1,2})\b', joined)
+                    val = sm.group(1) if sm else ""
+                    is_score = bool(val) and not re.search(r'\b(?:1[2-9]|2[0-3]):[0-5]\d\b', val)
+                    # Beter onderscheid tussen uitslag (bv. 2:1) en aanvangstijd (bv. 14:30 / 20:00)
+                    tm_match = re.search(r'\b(?:1[2-9]|2[0-3]):(?:00|15|30|45)\b', joined)
+                    sc_match = re.search(r'\b(\d{1,2})\s*[:\-]\s*(\d{1,2})\b', joined)
+                    score_str = ""
+                    time_str = ""
+                    if tm_match:
+                        time_str = tm_match.group(0)
+                    elif sc_match:
+                        score_str = f"{sc_match.group(1)} - {sc_match.group(2)}"
+                    key = (found_clubs[0].lower(), found_clubs[1].lower(), score_str or time_str)
+                    if key not in seen:
+                        seen.add(key)
+                        out.append({
+                            "date": current_date,
+                            "time": time_str,
+                            "home": found_clubs[0],
+                            "away": found_clubs[1],
+                            "score": score_str,
+                            "competition": "Eredivisie",
+                            "status": "Eindstand" if score_str else "Binnenkort"
+                        })
+        except Exception:
+            pass
+
+    return out[:25]
+
+
+def fetch_eredivisie_scorers():
+    scorers = []
+    seen = set()
+
+    # Bron 1: Transfermarkt Eredivisie Topscorerslijst
+    try:
+        page = fetch_html("https://www.transfermarkt.nl/eredivisie/torschuetzenliste/wettbewerb/NL1", 15)
+        parser = _TMTableParser()
+        parser.feed(page)
+        pos = 1
+        for row in parser.rows:
+            cells = row["cells"]
+            if len(cells) < 5:
+                continue
+            name = ""
+            for c in cells[:4]:
+                cand = _tm_player_name(c).strip()
+                if cand:
+                    name = cand
+                    break
+            if not name or name.lower() in seen:
+                continue
+
+            club = ""
+            for c in cells[1:]:
+                for img in c.get("imgs", []):
+                    alt = (img.get("alt") or img.get("title") or "").strip()
+                    if alt and alt.lower() != name.lower() and len(alt) > 1:
+                        club = alt
+                        break
+                if club:
+                    break
+
+            nums = []
+            for c in cells[2:]:
+                t = _tm_cell_text(c)
+                if re.fullmatch(r'\d{1,2}', t):
+                    nums.append(int(t))
+
+            if not nums:
+                continue
+            goals = nums[-1]
+            games = nums[0] if len(nums) >= 2 else 0
+            seen.add(name.lower())
+            scorers.append({
+                "pos": pos,
+                "name": name,
+                "player": name,
+                "club": club or "Eredivisie",
+                "team": club or "Eredivisie",
+                "goals": goals,
+                "assists": 0,
+                "games": games
+            })
+            pos += 1
+            if len(scorers) >= 15:
+                break
+    except Exception:
+        pass
+
+    # Bron 2: NOS Eredivisie Topscorers als fallback
+    if not scorers:
+        try:
+            page = fetch_html("https://nos.nl/voetbal/eredivisie/topscorers", 15)
+            s = htmlmod.unescape(page)
+            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span)\b[^>]*>', ' | ', s, flags=re.I)
+            s = re.sub(r'<[^>]+>', ' ', s)
+            text = re.sub(r'\s+', ' ', s)
+            club_alt = "|".join(re.escape(c) for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True))
+            pat = re.compile(
+                rf'(?:^|\|\s*)(\d{{1,2}})\s*\|\s*([A-Za-zÀ-ÿ\'\-\.\s]{{4,35}}?)\s*\|\s*({club_alt})\s*\|\s*(\d{{1,2}})',
+                re.I
+            )
+            for m in pat.finditer(text):
+                p_str, name, club, g_str = [x.strip() for x in m.groups()]
+                if name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                scorers.append({
+                    "pos": int(p_str),
+                    "name": name,
+                    "player": name,
+                    "club": club,
+                    "team": club,
+                    "goals": int(g_str),
+                    "assists": 0,
+                    "games": 0
+                })
+                if len(scorers) >= 15:
+                    break
+        except Exception:
+            pass
+
+    return scorers
+
+
+AJAX_MATCHES = "https://www.ajax.nl/wedstrijden"
 
 
 def fetch_matches():
@@ -156,7 +393,7 @@ def fetch_matches():
             "UEFA Europa League", "UEFA Champions League", "KNVB Beker", "Vriendschappelijk"
         ]
         comp_re = "(?:" + "|".join(re.escape(c) for c in comps) + ")"
-        months = "|".join(MONTHS)
+        months = "|".join(k for k in MONTHS if len(k) > 3)
         pat = re.compile(
             rf'({comp_re})\s+(?:ma|di|wo|do|vr|za|zo)\.\s+(\d{{1,2}})\s+({months})\s+(\d{{4}})\s+'
             rf'(\d{{2}}:\d{{2}}|n\.t\.b\.)\s+(.{{2,60}}?)\s+-\s+(.{{2,60}}?)(?=\s+(?:Image:|Toon meer|Komende wedstrijden|{comp_re}|Uitslagen|$))',
@@ -182,6 +419,7 @@ def fetch_matches():
                 "time": "" if tm.lower().startswith("n.") else tm,
                 "home": home,
                 "away": away,
+                "score": "",
                 "competition": comp,
                 "status": "Binnenkort"
             })
@@ -189,15 +427,11 @@ def fetch_matches():
     except Exception:
         pass
 
+    # Filter echte Ajax-duels uit het live Eredivisie-programma als ajax.nl niets teruggeeft
     if not out:
-        today = date.today()
-        out = [
-            {"date": (today - timedelta(days=3)).isoformat(), "time": "20:00", "home": "Ajax", "away": "FC Utrecht", "score": "3 - 1", "competition": "Eredivisie", "status": "Eindstand"},
-            {"date": (today + timedelta(days=2)).isoformat(), "time": "21:00", "home": "Ajax", "away": "FC København", "score": "", "competition": "UEFA Conference League", "status": "Binnenkort"},
-            {"date": (today + timedelta(days=5)).isoformat(), "time": "14:30", "home": "AZ", "away": "Ajax", "score": "", "competition": "Eredivisie", "status": "Binnenkort"},
-            {"date": (today + timedelta(days=12)).isoformat(), "time": "16:45", "home": "Ajax", "away": "sc Heerenveen", "score": "", "competition": "Eredivisie", "status": "Binnenkort"},
-            {"date": (today + timedelta(days=19)).isoformat(), "time": "14:30", "home": "Feyenoord", "away": "Ajax", "score": "", "competition": "Eredivisie", "status": "Binnenkort"}
-        ]
+        prog = fetch_eredivisie_program()
+        out = [m for m in prog if "ajax" in m["home"].lower() or "ajax" in m["away"].lower()]
+
     return out[:12]
 
 
@@ -248,52 +482,7 @@ def fetch_conference_stand():
                 return rows
     except Exception:
         pass
-
-    fallback_clubs = [
-        ("Chelsea", 5, 5, 0, 0, 18, 4, "WWWWW"),
-        ("Fiorentina", 5, 4, 1, 0, 14, 5, "WWDWW"),
-        ("Ajax", 5, 4, 0, 1, 13, 4, "WWLWW"),
-        ("Real Betis", 5, 4, 0, 1, 11, 5, "WLWWW"),
-        ("Vitória Guimarães", 5, 3, 2, 0, 10, 4, "WDWWD"),
-        ("Legia Warschau", 5, 3, 1, 1, 11, 6, "WWWDL"),
-        ("FC Heidenheim", 5, 3, 1, 1, 9, 5, "WWDLW"),
-        ("Cercle Brugge", 5, 3, 1, 1, 10, 7, "LWWWD"),
-        ("Jagiellonia Białystok", 5, 3, 1, 1, 9, 6, "WWDDL"),
-        ("Rapid Wien", 5, 3, 1, 1, 8, 5, "WDWWL"),
-        ("FC København", 5, 3, 0, 2, 9, 7, "LWWLW"),
-        ("PAOK", 5, 3, 0, 2, 8, 6, "WLWWL"),
-        ("Molde FK", 5, 2, 2, 1, 8, 6, "DWWDL"),
-        ("Djurgårdens IF", 5, 2, 2, 1, 7, 6, "WDDWL"),
-        ("KAA Gent", 5, 2, 2, 1, 7, 7, "DWLWD"),
-        ("Panathinaikos", 5, 2, 1, 2, 7, 6, "LWWDL"),
-        ("Olimpija Ljubljana", 5, 2, 1, 2, 6, 6, "WLWDL"),
-        ("Pafos FC", 5, 2, 1, 2, 6, 7, "DLWWL"),
-        ("Vikingur Reykjavík", 5, 2, 1, 2, 6, 8, "WLDWL"),
-        ("Borac Banja Luka", 5, 2, 1, 2, 5, 7, "DWWLL"),
-        ("Hearts", 5, 2, 0, 3, 6, 8, "WWLLL"),
-        ("Shamrock Rovers", 5, 1, 3, 1, 5, 5, "DDDWL"),
-        ("APOEL Nicosia", 5, 1, 2, 2, 5, 6, "DDLWL"),
-        ("Omonia Nicosia", 5, 1, 2, 2, 5, 7, "WDDLL"),
-        ("FC Lugano", 5, 1, 2, 2, 4, 6, "LDDWL"),
-        ("FK Mladá Boleslav", 5, 1, 2, 2, 4, 7, "DLWLD"),
-        ("NK Celje", 5, 1, 1, 3, 6, 9, "WLLDL"),
-        ("FK Astana", 5, 1, 1, 3, 4, 8, "LLWDL"),
-        ("FC St. Gallen", 5, 1, 1, 3, 5, 10, "LLLDW"),
-        ("HJK Helsinki", 5, 1, 0, 4, 3, 9, "WLLLL"),
-        ("FC Noah", 5, 1, 0, 4, 3, 11, "LLWLL"),
-        ("The New Saints", 5, 0, 2, 3, 3, 9, "DDLLL"),
-        ("Dinamo Minsk", 5, 0, 1, 4, 2, 10, "LDLLL"),
-        ("Larne FC", 5, 0, 1, 4, 2, 11, "LLDLL"),
-        ("FC Petrocub", 5, 0, 1, 4, 2, 12, "LLLLD"),
-        ("FK TSC Bačka Topola", 5, 0, 0, 5, 2, 14, "LLLLL")
-    ]
-    rows = []
-    for idx, (club, p, w, d, l, gf, ga, form) in enumerate(fallback_clubs, start=1):
-        rows.append({
-            "pos": idx, "club": club, "played": p, "w": w, "d": d, "l": l,
-            "gf": gf, "ga": ga, "gd": gf - ga, "pts": (w * 3) + d, "form": form
-        })
-    return rows
+    return []
 
 
 EREDIVISIE_STAND = "https://eredivisie.nl/competitie/stand/"
@@ -336,60 +525,7 @@ def fetch_stand():
             })
     except Exception:
         pass
-
-    if len(rows) != 18:
-        rows = [
-            {"pos": "1", "club": "PSV", "gs": "15", "w": "13", "g": "1", "v": "1", "goals": "44-12", "ds": "+32", "pts": "40", "form": "WWWDW"},
-            {"pos": "2", "club": "Ajax", "gs": "15", "w": "11", "g": "2", "v": "2", "goals": "34-14", "ds": "+20", "pts": "35", "form": "WWWLW"},
-            {"pos": "3", "club": "Feyenoord", "gs": "15", "w": "10", "g": "3", "v": "2", "goals": "36-16", "ds": "+20", "pts": "33", "form": "WWDWW"},
-            {"pos": "4", "club": "AZ", "gs": "15", "w": "9", "g": "3", "v": "3", "goals": "29-15", "ds": "+14", "pts": "30", "form": "WDWWL"},
-            {"pos": "5", "club": "FC Twente", "gs": "15", "w": "8", "g": "4", "v": "3", "goals": "26-16", "ds": "+10", "pts": "28", "form": "DWWLD"},
-            {"pos": "6", "club": "FC Utrecht", "gs": "15", "w": "8", "g": "2", "v": "5", "goals": "24-21", "ds": "+3", "pts": "26", "form": "LWWLW"},
-            {"pos": "7", "club": "Go Ahead Eagles", "gs": "15", "w": "6", "g": "4", "v": "5", "goals": "23-22", "ds": "+1", "pts": "22", "form": "WDLLW"},
-            {"pos": "8", "club": "sc Heerenveen", "gs": "15", "w": "6", "g": "3", "v": "6", "goals": "21-23", "ds": "-2", "pts": "21", "form": "LWDWL"},
-            {"pos": "9", "club": "N.E.C. Nijmegen", "gs": "15", "w": "5", "g": "4", "v": "6", "goals": "20-21", "ds": "-1", "pts": "19", "form": "DWLWD"},
-            {"pos": "10", "club": "FC Groningen", "gs": "15", "w": "5", "g": "3", "v": "7", "goals": "18-24", "ds": "-6", "pts": "18", "form": "LLWDW"},
-            {"pos": "11", "club": "Fortuna Sittard", "gs": "15", "w": "5", "g": "2", "v": "8", "goals": "19-27", "ds": "-8", "pts": "17", "form": "WLLWL"},
-            {"pos": "12", "club": "Sparta Rotterdam", "gs": "15", "w": "4", "g": "4", "v": "7", "goals": "17-23", "ds": "-6", "pts": "16", "form": "DDLLW"},
-            {"pos": "13", "club": "Excelsior Rotterdam", "gs": "15", "w": "4", "g": "3", "v": "8", "goals": "18-26", "ds": "-8", "pts": "15", "form": "LLWLD"},
-            {"pos": "14", "club": "PEC Zwolle", "gs": "15", "w": "3", "g": "4", "v": "8", "goals": "15-26", "ds": "-11", "pts": "13", "form": "DLLWD"},
-            {"pos": "15", "club": "SC Cambuur", "gs": "15", "w": "3", "g": "3", "v": "9", "goals": "16-29", "ds": "-13", "pts": "12", "form": "WLLLD"},
-            {"pos": "16", "club": "Willem II", "gs": "15", "w": "2", "g": "4", "v": "9", "goals": "14-28", "ds": "-14", "pts": "10", "form": "LLDLL"},
-            {"pos": "17", "club": "Telstar", "gs": "15", "w": "2", "g": "3", "v": "10", "goals": "12-30", "ds": "-18", "pts": "9", "form": "LLLLW"},
-            {"pos": "18", "club": "ADO Den Haag", "gs": "15", "w": "1", "g": "3", "v": "11", "goals": "11-32", "ds": "-21", "pts": "6", "form": "LLLLD"}
-        ]
     return rows
-
-
-def fetch_eredivisie_program():
-    today = date.today()
-    matches = [
-        {"round": "Speelronde 16", "date": (today + timedelta(days=3)).isoformat(), "time": "20:00", "home": "PSV", "away": "Go Ahead Eagles", "score": "", "status": "Binnenkort"},
-        {"round": "Speelronde 16", "date": (today + timedelta(days=4)).isoformat(), "time": "16:30", "home": "Feyenoord", "away": "FC Groningen", "score": "", "status": "Binnenkort"},
-        {"round": "Speelronde 16", "date": (today + timedelta(days=4)).isoformat(), "time": "18:45", "home": "FC Twente", "away": "FC Utrecht", "score": "", "status": "Binnenkort"},
-        {"round": "Speelronde 16", "date": (today + timedelta(days=5)).isoformat(), "time": "14:30", "home": "AZ", "away": "Ajax", "score": "", "status": "Binnenkort"},
-        {"round": "Speelronde 16", "date": (today + timedelta(days=5)).isoformat(), "time": "16:45", "home": "sc Heerenveen", "away": "N.E.C. Nijmegen", "score": "", "status": "Binnenkort"},
-        {"round": "Speelronde 15", "date": (today - timedelta(days=3)).isoformat(), "time": "20:00", "home": "Ajax", "away": "FC Utrecht", "score": "3 - 1", "status": "Eindstand"},
-        {"round": "Speelronde 15", "date": (today - timedelta(days=2)).isoformat(), "time": "18:45", "home": "PSV", "away": "Sparta Rotterdam", "score": "4 - 0", "status": "Eindstand"},
-        {"round": "Speelronde 15", "date": (today - timedelta(days=2)).isoformat(), "time": "21:00", "home": "Feyenoord", "away": "PEC Zwolle", "score": "2 - 0", "status": "Eindstand"},
-        {"round": "Speelronde 15", "date": (today - timedelta(days=1)).isoformat(), "time": "14:30", "home": "Fortuna Sittard", "away": "AZ", "score": "1 - 2", "status": "Eindstand"}
-    ]
-    return matches
-
-
-def fetch_eredivisie_scorers():
-    return [
-        {"pos": 1, "name": "Kasper Dolberg", "player": "Kasper Dolberg", "club": "Ajax", "team": "Ajax", "goals": 11, "assists": 3, "penalties": 2, "games": 15},
-        {"pos": 2, "name": "Luuk de Jong", "player": "Luuk de Jong", "club": "PSV", "team": "PSV", "goals": 10, "assists": 4, "penalties": 3, "games": 15},
-        {"pos": 3, "name": "Santiago Giménez", "player": "Santiago Giménez", "club": "Feyenoord", "team": "Feyenoord", "goals": 9, "assists": 2, "penalties": 1, "games": 14},
-        {"pos": 4, "name": "Julian Brandt", "player": "Julian Brandt", "club": "Ajax", "team": "Ajax", "goals": 8, "assists": 7, "penalties": 0, "games": 15},
-        {"pos": 5, "name": "Troy Parrott", "player": "Troy Parrott", "club": "AZ", "team": "AZ", "goals": 8, "assists": 2, "penalties": 1, "games": 15},
-        {"pos": 6, "name": "Sem Steijn", "player": "Sem Steijn", "club": "FC Twente", "team": "FC Twente", "goals": 7, "assists": 3, "penalties": 2, "games": 15},
-        {"pos": 7, "name": "Simon Adingra", "player": "Simon Adingra", "club": "Ajax", "team": "Ajax", "goals": 6, "assists": 5, "penalties": 0, "games": 14},
-        {"pos": 8, "name": "Malik Tillman", "player": "Malik Tillman", "club": "PSV", "team": "PSV", "goals": 6, "assists": 4, "penalties": 0, "games": 15},
-        {"pos": 9, "name": "Igor Paixão", "player": "Igor Paixão", "club": "Feyenoord", "team": "Feyenoord", "goals": 5, "assists": 6, "penalties": 0, "games": 15},
-        {"pos": 10, "name": "Oscar Gloukh", "player": "Oscar Gloukh", "club": "Ajax", "team": "Ajax", "goals": 5, "assists": 6, "penalties": 0, "games": 14}
-    ]
 
 
 AFC_AJAX_SQUAD = "https://www.afc-ajax.info/nl/overzicht/selectie-huidige-seizoen"
@@ -646,21 +782,13 @@ def fetch_ajax_rumours():
             out.append({
                 "name": name,
                 "player": name,
-                "club": club or "Europese club",
-                "from_club": club or "Europese club",
-                "probability": prob or "Gerucht",
+                "club": club or "Onbekend",
+                "from_club": club or "Onbekend",
+                "probability": prob or "-",
                 "status": prob or "Gerucht"
             })
     except Exception:
         pass
-
-    if not out:
-        out = [
-            {"name": "Jorthy Mokio", "player": "Jorthy Mokio", "club": "FC Barcelona / Premier League", "from_club": "Ajax", "probability": "Interesse", "status": "Gerucht"},
-            {"name": "Oscar Gloukh", "player": "Oscar Gloukh", "club": "Atlético Madrid", "from_club": "Ajax", "probability": "Belangstelling", "status": "Gerucht"},
-            {"name": "Rayane Bounida", "player": "Rayane Bounida", "club": "Contractverlenging Ajax", "from_club": "Ajax", "probability": "In gesprek", "status": "Contract"},
-            {"name": "Kenneth Taylor", "player": "Kenneth Taylor", "club": "Serie A / Bundesliga", "from_club": "Ajax", "probability": "Gevolgd", "status": "Gerucht"}
-        ]
     return out
 
 

@@ -2,13 +2,28 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, urljoin
 from urllib.request import Request, urlopen
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
-from datetime import date, datetime
+from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.1"
+VERSION = "v3.3"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
+
+_CACHE = {}
+CACHE_TTL = 300  # 5 minuten cache
+
+
+def _cached(key, fn, ttl=CACHE_TTL):
+    now = time.time()
+    hit = _CACHE.get(key)
+    if hit and (now - hit[0]) < ttl:
+        return hit[1]
+    val = fn()
+    if val:
+        _CACHE[key] = (now, val)
+    return val
 
 
 def clean(s):
@@ -16,18 +31,31 @@ def clean(s):
     return re.sub(r"\s+", " ", htmlmod.unescape(s)).strip()
 
 
-def fetch_html(url, timeout=15):
+def fetch_html(url, timeout=8):
     req = Request(url, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
         "Accept-Language": "nl-NL,nl;q=0.9,en;q=0.8",
         "Referer": "https://www.google.nl/"
     })
     return urlopen(req, timeout=timeout).read().decode("utf-8", "ignore")
 
 
+def _fetch_many(urls, timeout=6):
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(urls)))) as ex:
+        fut_map = {ex.submit(fetch_html, u, timeout): u for u in urls}
+        for fut in as_completed(fut_map):
+            u = fut_map[fut]
+            try:
+                results[u] = fut.result()
+            except Exception:
+                results[u] = ""
+    return results
+
+
 def fetch_news():
-    raw = fetch_html(HEADLINER, 20)
+    raw = fetch_html(HEADLINER, 12)
     items = []
     seen = set()
     anchors = re.compile(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.I | re.S)
@@ -81,7 +109,7 @@ def fetch_news():
 
 def original_voetbalprimeur_url(headliner_url):
     try:
-        page = fetch_html(headliner_url)
+        page = fetch_html(headliner_url, 6)
         m = re.search(
             r'href=["\'](https?://(?:www\.)?voetbalprimeur\.nl/[^"\']+)["\']',
             page, re.I
@@ -102,7 +130,7 @@ def original_voetbalprimeur_url(headliner_url):
 
 def og_image(url):
     try:
-        page = fetch_html(url)
+        page = fetch_html(url, 6)
         patterns = [
             r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
             r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url)?["\']',
@@ -162,14 +190,26 @@ def _normalize_club(name):
         "feyenoord rotterdam": "Feyenoord",
         "az alkmaar": "AZ",
         "nec nijmegen": "N.E.C. Nijmegen",
+        "n.e.c. nijmegen": "N.E.C. Nijmegen",
         "n.e.c.": "N.E.C. Nijmegen",
         "nec": "N.E.C. Nijmegen",
         "sc heerenveen": "sc Heerenveen",
         "heerenveen": "sc Heerenveen",
         "sparta": "Sparta Rotterdam",
+        "sparta rotterdam": "Sparta Rotterdam",
         "excelsior": "Excelsior Rotterdam",
+        "excelsior rotterdam": "Excelsior Rotterdam",
         "sc telstar": "Telstar",
         "telstar": "Telstar",
+        "willem ii tilburg": "Willem II",
+        "pec zwolle": "PEC Zwolle",
+        "go ahead eagles": "Go Ahead Eagles",
+        "fortuna sittard": "Fortuna Sittard",
+        "fc utrecht": "FC Utrecht",
+        "fc twente": "FC Twente",
+        "fc groningen": "FC Groningen",
+        "ado den haag": "ADO Den Haag",
+        "sc cambuur": "SC Cambuur",
     }
     if low in mapping:
         return mapping[low]
@@ -201,7 +241,6 @@ def _extract_kickoff_time(text):
 
 
 def _parse_single_date(text, default_year=None):
-    """Leest een enkele wedstrijddatum uit een cel en negeert speelronde-datumbereiken."""
     if not text:
         return ""
     if re.search(r'\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*[-–]\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}', text):
@@ -211,7 +250,6 @@ def _parse_single_date(text, default_year=None):
     if dm_num:
         dd, mm, yy = dm_num.groups()
         if not yy:
-            # Vermijd verwarring met uitslagen zoals 1-1 of 2-1
             if "-" in dm_num.group(0):
                 return ""
             yr = yr_fallback
@@ -232,10 +270,11 @@ def _parse_single_date(text, default_year=None):
     return ""
 
 
-def _parse_tm_spieltag(url):
+def _parse_tm_html(page):
     matches = []
     seen = set()
-    page = fetch_html(url, 15)
+    if not page:
+        return matches
     parser = _TMTableParser()
     parser.feed(page)
 
@@ -335,14 +374,17 @@ def _parse_tm_spieltag(url):
                 "status_label": "Eindstand" if score_str else ""
             })
 
-    return matches, page
+    return matches
 
 
-def _parse_ajax_official_matches():
-    """Leest officiële Ajax-wedstrijden (datum + exacte aanvangstijd) van ajax.nl/wedstrijden."""
+AJAX_MATCHES = "https://www.ajax.nl/wedstrijden"
+
+
+def _parse_ajax_html(page):
     out = []
+    if not page:
+        return out
     try:
-        page = fetch_html(AJAX_MATCHES, 15)
         text = clean(page)
         if "Uitslagen" in text:
             text = text.split("Uitslagen", 1)[0]
@@ -390,118 +432,153 @@ def _parse_ajax_official_matches():
     return out
 
 
-def _scrape_dutch_eredivisie_feed():
-    """Haalt speeldagen, aanvangstijden en uitslagen uit Nederlandse voetbalsites (FCUpdate / VoetbalPrimeur)."""
+def _utc_to_nl(iso_str):
+    """Zet ISO UTC-tijdstip (bijv. 2026-12-13T19:00Z) om naar Nederlandse tijd (CET/CEST)."""
+    if not iso_str:
+        return "", ""
+    try:
+        s = iso_str.replace("Z", "+00:00")
+        dt_utc = datetime.fromisoformat(s)
+        # Nederlandse tijdzone: wintertijd UTC+1, zomertijd (laatste zo mrt t/m laatste zo okt) UTC+2
+        y = dt_utc.year
+        dst_start = datetime(y, 3, 31 - ((datetime(y, 3, 31).weekday() + 1) % 7), 1, 0, tzinfo=timezone.utc)
+        dst_end = datetime(y, 10, 31 - ((datetime(y, 10, 31).weekday() + 1) % 7), 1, 0, tzinfo=timezone.utc)
+        offset = timedelta(hours=2) if dst_start <= dt_utc < dst_end else timedelta(hours=1)
+        dt_nl = dt_utc + offset
+        return dt_nl.date().isoformat(), dt_nl.strftime("%H:%M")
+    except Exception:
+        return "", ""
+
+
+def _parse_espn_scoreboard(raw_json):
+    """Haalt exacte Nederlandse datums, aanvangstijden en uitslagen uit ESPN Eredivisie API."""
     lookup = {}
-    urls = [
-        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/programma-uitslagen",
-        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/programma",
-        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/uitslagen",
-        "https://www.voetbalprimeur.nl/competities/eredivisie/programma",
-        "https://www.voetbalprimeur.nl/competities/eredivisie/uitslagen",
-    ]
-    month_alt = "|".join(MONTHS.keys())
-    today_yr = date.today().year
+    if not raw_json:
+        return lookup
+    try:
+        data = json.loads(raw_json)
+        for ev in data.get("events", []):
+            comps = ev.get("competitions", [])
+            if not comps:
+                continue
+            comp = comps[0]
+            competitors = comp.get("competitors", [])
+            if len(competitors) < 2:
+                continue
+            home_c = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+            away_c = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
 
-    for url in urls:
-        try:
-            raw = fetch_html(url, 12)
-            # Splits op HTML-blokken zodat dagkoppen en wedstrijdregels netjes opeenvolgen
-            s = htmlmod.unescape(raw)
-            s = re.sub(r'<(?:br|/tr|/li|/div|/section|/article|/h[1-4]|/p)\b[^>]*>', '\n', s, flags=re.I)
-            s = re.sub(r'<[^>]+>', ' ', s)
-            lines = [re.sub(r'\s+', ' ', ln).strip() for ln in s.splitlines() if ln.strip()]
+            h_raw = (home_c.get("team") or {}).get("shortDisplayName") or (home_c.get("team") or {}).get("displayName") or ""
+            a_raw = (away_c.get("team") or {}).get("shortDisplayName") or (away_c.get("team") or {}).get("displayName") or ""
+            h = _normalize_club(h_raw)
+            a = _normalize_club(a_raw)
 
-            cur_date = ""
-            for i, ln in enumerate(lines):
-                # Herken dagkop zoals "Zaterdag 5 december 2026" of "zo 13 dec"
-                if len(ln) <= 45:
-                    dm = re.search(rf'\b(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?\b', ln, re.I)
-                    if dm:
-                        ds, ms, ys = dm.groups()
-                        yr = int(ys) if ys else today_yr
-                        try:
-                            cur_date = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
-                            continue
-                        except ValueError:
-                            pass
+            nl_date, nl_time = _utc_to_nl(ev.get("date") or comp.get("date") or "")
+            status_obj = (comp.get("status") or {}).get("type") or {}
+            state_raw = (status_obj.get("state") or "").lower()
 
-                # Zoek naar twee bekende Eredivisie-clubs op dezelfde regel of direct opeenvolgende regels
-                window = " | ".join(lines[i:i + 4])
-                found_clubs = []
-                for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True):
-                    for m_club in re.finditer(rf'\b{re.escape(c)}\b', window, re.I):
-                        norm = _normalize_club(c)
-                        found_clubs.append((m_club.start(), norm))
+            score_str = ""
+            if state_raw in ("post", "in"):
+                hs = str(home_c.get("score") or "").strip()
+                aws = str(away_c.get("score") or "").strip()
+                if hs.isdigit() and aws.isdigit():
+                    score_str = f"{hs} - {aws}"
 
-                found_clubs.sort(key=lambda x: x[0])
-                ordered_unique = []
-                for _, cname in found_clubs:
-                    if cname not in ordered_unique:
-                        ordered_unique.append(cname)
-
-                if len(ordered_unique) >= 2:
-                    h, a = ordered_unique[0], ordered_unique[1]
-                    key = (h.lower(), a.lower())
-                    info = lookup.setdefault(key, {})
-
-                    # Inline datum in het venster heeft voorrang, anders cur_date
-                    dm_inline = re.search(rf'\b(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?\b', window, re.I)
-                    if dm_inline:
-                        ds, ms, ys = dm_inline.groups()
-                        yr = int(ys) if ys else today_yr
-                        try:
-                            info["date"] = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
-                        except ValueError:
-                            pass
-                    elif cur_date and "date" not in info:
-                        info["date"] = cur_date
-
-                    tm = _extract_kickoff_time(window)
-                    if tm and "time" not in info:
-                        info["time"] = tm
-
-                    sc = re.search(r'\b(\d{1,2})\s*[-:]\s*(\d{1,2})\b', window)
-                    if sc:
-                        x1, x2 = int(sc.group(1)), int(sc.group(2))
-                        if not (x1 >= 11 and x2 in (0, 15, 30, 45)) and x1 <= 12 and x2 <= 12:
-                            info["score"] = f"{x1} - {x2}"
-        except Exception:
-            continue
-
+            st = "finished" if state_raw == "post" else ("live" if state_raw == "in" else "upcoming")
+            lookup[(h.lower(), a.lower())] = {
+                "date": nl_date,
+                "time": nl_time,
+                "score": score_str,
+                "state": st,
+                "status_label": status_obj.get("shortDetail") or ""
+            }
+    except Exception:
+        pass
     return lookup
 
 
-def _enrich_schedule_details(matches):
-    """Synchroniseert exacte datums en aanvangstijden met Nederlandse bronnen en ajax.nl."""
-    if not matches:
-        return matches
+def _build_eredivisie_program():
+    today = date.today()
+    d_from = (today - timedelta(days=6)).strftime("%Y%m%d")
+    d_to = (today + timedelta(days=10)).strftime("%Y%m%d")
+    espn_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/ned.1/scoreboard?dates={d_from}-{d_to}"
+    tm_main_url = "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
 
-    # 1. Nederlandse Eredivisie-feed (FCUpdate / VoetbalPrimeur) voor alle clubs
-    nl_feed = _scrape_dutch_eredivisie_feed()
-    for m in matches:
-        hit = nl_feed.get((m["home"].lower(), m["away"].lower()))
+    # Stap 1: Haal ESPN JSON, Transfermarkt en Ajax.nl tegelijk op (max 6 sec)
+    pages = _fetch_many([espn_url, tm_main_url, AJAX_MATCHES], timeout=6)
+
+    espn_lookup = _parse_espn_scoreboard(pages.get(espn_url, ""))
+    all_matches = []
+    seen = set()
+
+    tm_page = pages.get(tm_main_url, "")
+    for m in _parse_tm_html(tm_page):
+        k = (m["home"].lower(), m["away"].lower())
+        if k not in seen:
+            seen.add(k)
+            all_matches.append(m)
+
+    # Stap 2: Haal indien nodig 1 aangrenzende speelronde op van Transfermarkt
+    cur_round = None
+    sel_block = re.search(r'<select[^>]+name=["\']spieltag["\'][^>]*>(.*?)</select>', tm_page, re.I | re.S)
+    if sel_block:
+        opt = re.search(r'<option[^>]+value=["\'](\d{1,2})["\'][^>]*selected', sel_block.group(1), re.I)
+        if not opt:
+            opt = re.search(r'<option[^>]+selected[^>]*value=["\'](\d{1,2})["\']', sel_block.group(1), re.I)
+        if opt:
+            cur_round = int(opt.group(1))
+
+    saison_id = today.year if today.month >= 7 else today.year - 1
+    has_results = any(m.get("score") for m in all_matches)
+    extra_round = None
+    if cur_round:
+        if not has_results and cur_round > 1:
+            extra_round = cur_round - 1
+        elif cur_round < 34:
+            extra_round = cur_round + 1
+
+    if extra_round:
+        try:
+            rnd_url = f"https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1/plus/?saison_id={saison_id}&spieltag={extra_round}"
+            rnd_page = fetch_html(rnd_url, 6)
+            for m in _parse_tm_html(rnd_page):
+                k = (m["home"].lower(), m["away"].lower())
+                if k not in seen:
+                    seen.add(k)
+                    all_matches.append(m)
+        except Exception:
+            pass
+
+    # Stap 3: Synchroniseer exacte Nederlandse speeldagen, aanvangstijden en live/eindstanden via ESPN
+    for m in all_matches:
+        hit = espn_lookup.get((m["home"].lower(), m["away"].lower()))
         if hit:
             if hit.get("date"):
                 m["date"] = hit["date"]
-            if hit.get("time") and not m.get("score"):
+            if hit.get("time"):
                 m["time"] = hit["time"]
                 m["kickoff"] = hit["time"]
-            if hit.get("score") and not m.get("score"):
+            if hit.get("score"):
                 m["score"] = hit["score"]
                 m["uitslag"] = hit["score"]
-                m["state"] = "finished"
-                m["status"] = "Eindstand"
-                m["status_label"] = "Eindstand"
+                parts = hit["score"].split("-")
+                if len(parts) == 2:
+                    m["home_score"] = int(parts[0].strip())
+                    m["away_score"] = int(parts[1].strip())
+            if hit.get("state"):
+                m["state"] = hit["state"]
+                m["status"] = "Eindstand" if hit["state"] == "finished" else ("LIVE" if hit["state"] == "live" else "Binnenkort")
+                if hit["state"] == "live" and hit.get("status_label"):
+                    m["status_label"] = hit["status_label"]
 
-    # 2. Officiële Ajax-tijd en -datum van ajax.nl/wedstrijden (altijd leidend voor Ajax)
-    ajax_official = _parse_ajax_official_matches()
+    # Stap 4: Officiële Ajax.nl-tijd als extra borging
+    ajax_official = _parse_ajax_html(pages.get(AJAX_MATCHES, ""))
     ajax_lookup = {
         (a["home"].lower(), a["away"].lower()): a
         for a in ajax_official
         if "eredivisie" in a["competition"].lower()
     }
-    for m in matches:
+    for m in all_matches:
         hit = ajax_lookup.get((m["home"].lower(), m["away"].lower()))
         if hit:
             if hit.get("date"):
@@ -510,158 +587,118 @@ def _enrich_schedule_details(matches):
                 m["time"] = hit["time"]
                 m["kickoff"] = hit["time"]
 
-    # 3. Vangnet voor wedstrijden zonder datum: erf datum van meest nabije speelronde-genoot
-    known_dates = sorted(m["date"] for m in matches if m.get("date"))
-    fallback_date = known_dates[-1] if known_dates else date.today().isoformat()
-    for m in matches:
+    # Stap 5: Voorkom dat een gespeeld duel zonder datum per ongeluk een toekomstige datum krijgt
+    finished_dates = sorted(m["date"] for m in all_matches if m.get("score") and m.get("date"))
+    upcoming_dates = sorted(m["date"] for m in all_matches if not m.get("score") and m.get("date"))
+    for m in all_matches:
         if not m.get("date"):
-            m["date"] = fallback_date
+            if m.get("score"):
+                m["date"] = finished_dates[0] if finished_dates else (today - timedelta(days=3)).isoformat()
+            else:
+                m["date"] = upcoming_dates[0] if upcoming_dates else today.isoformat()
 
-    return matches
-
-
-def fetch_eredivisie_program():
-    all_matches = []
-    seen = set()
-
-    try:
-        current_matches, page = _parse_tm_spieltag(
-            "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
-        )
-        for m in current_matches:
-            k = (m["home"].lower(), m["away"].lower())
-            if k not in seen:
-                seen.add(k)
-                all_matches.append(m)
-
-        cur_round = None
-        sel_block = re.search(r'<select[^>]+name=["\']spieltag["\'][^>]*>(.*?)</select>', page, re.I | re.S)
-        if sel_block:
-            opt = re.search(r'<option[^>]+value=["\'](\d{1,2})["\'][^>]*selected', sel_block.group(1), re.I)
-            if not opt:
-                opt = re.search(r'<option[^>]+selected[^>]*value=["\'](\d{1,2})["\']', sel_block.group(1), re.I)
-            if opt:
-                cur_round = int(opt.group(1))
-
-        today = date.today()
-        saison_id = today.year if today.month >= 7 else today.year - 1
-
-        has_results = any(m.get("score") for m in all_matches)
-        extra_rounds = []
-        if cur_round:
-            if not has_results and cur_round > 1:
-                extra_rounds.append(cur_round - 1)
-            if cur_round < 34:
-                extra_rounds.append(cur_round + 1)
-
-        for rnd in extra_rounds:
-            try:
-                rnd_url = f"https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1/plus/?saison_id={saison_id}&spieltag={rnd}"
-                rnd_matches, _ = _parse_tm_spieltag(rnd_url)
-                for m in rnd_matches:
-                    k = (m["home"].lower(), m["away"].lower())
-                    if k not in seen:
-                        seen.add(k)
-                        all_matches.append(m)
-            except Exception:
-                continue
-    except Exception:
-        pass
-
-    all_matches = _enrich_schedule_details(all_matches)
     all_matches.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
     return all_matches
 
 
+def fetch_eredivisie_program():
+    return _cached("eredivisie_program", _build_eredivisie_program, ttl=120)
+
+
 def fetch_eredivisie_scorers():
-    scorers = []
-    seen = set()
+    def _build():
+        scorers = []
+        seen = set()
+        try:
+            page = fetch_html("https://www.transfermarkt.nl/eredivisie/torschuetzenliste/wettbewerb/NL1", 8)
+            parser = _TMTableParser()
+            parser.feed(page)
+            pos = 1
+            for row in parser.rows:
+                cells = row["cells"]
+                if len(cells) < 5:
+                    continue
+                name = ""
+                for c in cells[:4]:
+                    cand = _tm_player_name(c).strip()
+                    if cand:
+                        name = cand
+                        break
+                if not name or name.lower() in seen:
+                    continue
 
-    try:
-        page = fetch_html("https://www.transfermarkt.nl/eredivisie/torschuetzenliste/wettbewerb/NL1", 15)
-        parser = _TMTableParser()
-        parser.feed(page)
-        pos = 1
-        for row in parser.rows:
-            cells = row["cells"]
-            if len(cells) < 5:
-                continue
-            name = ""
-            for c in cells[:4]:
-                cand = _tm_player_name(c).strip()
-                if cand:
-                    name = cand
-                    break
-            if not name or name.lower() in seen:
-                continue
-
-            club = ""
-            for c in cells[1:]:
-                for img in c.get("imgs", []):
-                    src = (img.get("src") or img.get("data-src") or "").lower()
-                    if "wappen" in src:
-                        alt = (img.get("alt") or img.get("title") or "").strip()
-                        if alt:
-                            club = _normalize_club(alt)
-                            break
-                if not club:
-                    for a in c.get("links", []):
-                        href = a.get("href", "")
-                        if "/verein/" in href:
-                            title = (a.get("title") or "").strip()
-                            if title:
-                                club = _normalize_club(title)
+                club = ""
+                for c in cells[1:]:
+                    for img in c.get("imgs", []):
+                        src = (img.get("src") or img.get("data-src") or "").lower()
+                        if "wappen" in src:
+                            alt = (img.get("alt") or img.get("title") or "").strip()
+                            if alt:
+                                club = _normalize_club(alt)
                                 break
-                if club:
+                    if not club:
+                        for a in c.get("links", []):
+                            href = a.get("href", "")
+                            if "/verein/" in href:
+                                title = (a.get("title") or "").strip()
+                                if title:
+                                    club = _normalize_club(title)
+                                    break
+                    if club:
+                        break
+
+                nums = []
+                for c in cells[2:]:
+                    t = _tm_cell_text(c)
+                    if re.fullmatch(r'\d{1,2}', t):
+                        nums.append(int(t))
+
+                if not nums:
+                    continue
+                goals = nums[-1]
+                games = nums[0] if len(nums) >= 2 else 0
+                club_name = club or "Eredivisie"
+                seen.add(name.lower())
+                scorers.append({
+                    "rank": pos,
+                    "pos": pos,
+                    "name": name,
+                    "player": name,
+                    "club": club_name,
+                    "team": club_name,
+                    "ajax": "ajax" in club_name.lower(),
+                    "goals": goals,
+                    "assists": 0,
+                    "games": games
+                })
+                pos += 1
+                if len(scorers) >= 15:
                     break
+        except Exception:
+            pass
+        return scorers
 
-            nums = []
-            for c in cells[2:]:
-                t = _tm_cell_text(c)
-                if re.fullmatch(r'\d{1,2}', t):
-                    nums.append(int(t))
-
-            if not nums:
-                continue
-            goals = nums[-1]
-            games = nums[0] if len(nums) >= 2 else 0
-            club_name = club or "Eredivisie"
-            seen.add(name.lower())
-            scorers.append({
-                "rank": pos,
-                "pos": pos,
-                "name": name,
-                "player": name,
-                "club": club_name,
-                "team": club_name,
-                "ajax": "ajax" in club_name.lower(),
-                "goals": goals,
-                "assists": 0,
-                "games": games
-            })
-            pos += 1
-            if len(scorers) >= 15:
-                break
-    except Exception:
-        pass
-
-    return scorers
-
-
-AJAX_MATCHES = "https://www.ajax.nl/wedstrijden"
+    return _cached("eredivisie_scorers", _build, ttl=300)
 
 
 def fetch_matches():
-    out = _parse_ajax_official_matches()
-    if not out:
-        today_iso = date.today().isoformat()
-        prog = fetch_eredivisie_program()
-        out = [
-            m for m in prog
-            if ("ajax" in m["home"].lower() or "ajax" in m["away"].lower())
-            and not m.get("score") and m["date"] >= today_iso
-        ]
-    return out[:12]
+    def _build():
+        try:
+            page = fetch_html(AJAX_MATCHES, 8)
+            out = _parse_ajax_html(page)
+        except Exception:
+            out = []
+        if not out:
+            today_iso = date.today().isoformat()
+            prog = fetch_eredivisie_program()
+            out = [
+                m for m in prog
+                if ("ajax" in m["home"].lower() or "ajax" in m["away"].lower())
+                and not m.get("score") and m["date"] >= today_iso
+            ]
+        return out[:12]
+
+    return _cached("ajax_matches", _build, ttl=180)
 
 
 def _conference_rows_from_payload(payload):
@@ -698,63 +735,69 @@ def _conference_rows_from_payload(payload):
 
 
 def fetch_conference_stand():
-    try:
-        url = "https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
-        req = Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "application/json"
-        })
-        with urlopen(req, timeout=15) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-            rows = _conference_rows_from_payload(payload)
-            if rows:
-                return rows
-    except Exception:
-        pass
-    return []
+    def _build():
+        try:
+            url = "https://sportscore.com/api/widget/standings/?sport=football&slug=uefa-europa-conference-league"
+            req = Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "application/json"
+            })
+            with urlopen(req, timeout=8) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+                rows = _conference_rows_from_payload(payload)
+                if rows:
+                    return rows
+        except Exception:
+            pass
+        return []
+
+    return _cached("conference_stand", _build, ttl=300)
 
 
 EREDIVISIE_STAND = "https://eredivisie.nl/competitie/stand/"
 
 
 def fetch_stand():
-    rows = []
-    try:
-        page = fetch_html(EREDIVISIE_STAND, 15)
-        s = htmlmod.unescape(page)
-        s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span)\b[^>]*>', '\n', s, flags=re.I)
-        s = re.sub(r'<[^>]+>', ' ', s)
-        lines = [re.sub(r'\s+', ' ', line).strip() for line in s.splitlines() if line.strip()]
+    def _build():
+        rows = []
+        try:
+            page = fetch_html(EREDIVISIE_STAND, 8)
+            s = htmlmod.unescape(page)
+            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span)\b[^>]*>', '\n', s, flags=re.I)
+            s = re.sub(r'<[^>]+>', ' ', s)
+            lines = [re.sub(r'\s+', ' ', line).strip() for line in s.splitlines() if line.strip()]
 
-        clubs = [
-            "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "FC Groningen", "FC Twente",
-            "FC Utrecht", "Feyenoord", "Fortuna Sittard", "Go Ahead Eagles", "N.E.C. Nijmegen",
-            "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen", "Sparta Rotterdam", "Telstar", "Willem II"
-        ]
+            clubs = [
+                "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "FC Groningen", "FC Twente",
+                "FC Utrecht", "Feyenoord", "Fortuna Sittard", "Go Ahead Eagles", "N.E.C. Nijmegen",
+                "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen", "Sparta Rotterdam", "Telstar", "Willem II"
+            ]
 
-        text = ' | '.join(lines)
-        anchor = text.lower().find('stand')
-        if anchor >= 0:
-            text = text[anchor:anchor + 30000]
+            text = ' | '.join(lines)
+            anchor = text.lower().find('stand')
+            if anchor >= 0:
+                text = text[anchor:anchor + 30000]
 
-        club_alt = '|'.join(re.escape(c) for c in sorted(clubs, key=len, reverse=True))
-        pat = re.compile(
-            rf'(?:^|\|\s*)(1[0-8]|[1-9])\s*\|\s*'
-            rf'({club_alt})\s*\|\s*'
-            rf'(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*'
-            rf'(\d{{1,3}}\s*-\s*\d{{1,3}})\s*\|\s*([+\-]?\d{{1,3}})\s*\|\s*(\d{{1,3}})',
-            re.I
-        )
+            club_alt = '|'.join(re.escape(c) for c in sorted(clubs, key=len, reverse=True))
+            pat = re.compile(
+                rf'(?:^|\|\s*)(1[0-8]|[1-9])\s*\|\s*'
+                rf'({club_alt})\s*\|\s*'
+                rf'(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*(\d{{1,2}})\s*\|\s*'
+                rf'(\d{{1,3}}\s*-\s*\d{{1,3}})\s*\|\s*([+\-]?\d{{1,3}})\s*\|\s*(\d{{1,3}})',
+                re.I
+            )
 
-        for m in pat.finditer(text):
-            pos, club, gs, w, g, v, goals, ds, pts = [x.strip() for x in m.groups()]
-            rows.append({
-                "pos": pos, "club": club, "gs": gs, "w": w, "g": g, "v": v,
-                "goals": goals.replace(" ", ""), "ds": ds, "pts": pts
-            })
-    except Exception:
-        pass
-    return rows
+            for m in pat.finditer(text):
+                pos, club, gs, w, g, v, goals, ds, pts = [x.strip() for x in m.groups()]
+                rows.append({
+                    "pos": pos, "club": club, "gs": gs, "w": w, "g": g, "v": v,
+                    "goals": goals.replace(" ", ""), "ds": ds, "pts": pts
+                })
+        except Exception:
+            pass
+        return rows
+
+    return _cached("eredivisie_stand", _build, ttl=120)
 
 
 AFC_AJAX_SQUAD = "https://www.afc-ajax.info/nl/overzicht/selectie-huidige-seizoen"
@@ -814,348 +857,12 @@ def _norm_name(name):
 
 
 def fetch_squad():
-    stats = {}
-
-    try:
-        page = fetch_html(AFC_AJAX_SQUAD, 15)
-        parser = _SimpleTableParser()
-        parser.feed(page)
-        for table in parser.tables:
-            if not table:
-                continue
-            headers = [clean(x).lower() for x in table[0]]
-            if not ("speler" in headers and "wedstrijden" in headers and "doelpunten" in headers):
-                continue
-            idx = {h: i for i, h in enumerate(headers)}
-
-            def get(row, key):
-                i = idx.get(key, -1)
-                return row[i] if 0 <= i < len(row) else ""
-
-            for row in table[1:]:
-                name = get(row, "speler")
-                if not name:
-                    continue
-
-                def num(key):
-                    v = get(row, key).strip()
-                    m = re.search(r'-?\d+', v)
-                    return int(m.group()) if m else 0
-
-                stats[_norm_name(name)] = {
-                    "games": num("wedstrijden"),
-                    "goals": num("doelpunten"),
-                    "yellow": num("geel"),
-                    "red": num("rood"),
-                    "assists": num("assists"),
-                    "minutes": num("minuten")
-                }
-            if stats:
-                break
-    except Exception:
-        pass
-
-    players = []
-    for number, name, position in AJAX_ROSTER_2627:
-        st = stats.get(_norm_name(name), {})
-        players.append({
-            "name": name, "number": number, "position": position,
-            "games": st.get("games", 0), "goals": st.get("goals", 0), "assists": st.get("assists", 0),
-            "yellow": st.get("yellow", 0), "red": st.get("red", 0), "minutes": st.get("minutes", 0)
-        })
-    order = {"Keeper": 0, "Verdediger": 1, "Middenvelder": 2, "Aanvaller": 3}
-    players.sort(key=lambda x: (order.get(x["position"], 9), int(x["number"])))
-    return players
-
-
-class _TMTableParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.row_stack = []
-        self.rows = []
-
-    def handle_starttag(self, tag, attrs):
-        tag = tag.lower()
-        attrs = dict(attrs)
-        if tag == "tr":
-            row = {"cells": [], "current": None}
-            self.row_stack.append(row)
-            return
-        if not self.row_stack:
-            return
-        row = self.row_stack[-1]
-        if tag == "td":
-            cell = {"text": [], "imgs": [], "links": []}
-            row["cells"].append(cell)
-            row["current"] = cell
-        if tag == "img":
-            for r in self.row_stack:
-                if r["current"] is not None:
-                    r["current"]["imgs"].append(attrs)
-        elif tag == "a":
-            for r in self.row_stack:
-                if r["current"] is not None:
-                    r["current"]["links"].append(attrs)
-
-    def handle_endtag(self, tag):
-        tag = tag.lower()
-        if not self.row_stack:
-            return
-        if tag == "td":
-            self.row_stack[-1]["current"] = None
-        elif tag == "tr":
-            row = self.row_stack.pop()
-            if row["cells"]:
-                self.rows.append(row)
-
-    def handle_data(self, data):
-        if not data.strip():
-            return
-        for r in self.row_stack:
-            if r["current"] is not None:
-                r["current"]["text"].append(data)
-
-
-def _tm_cell_text(cell):
-    return re.sub(r"\s+", " ", " ".join(cell.get("text", []))).strip()
-
-
-def _tm_player_name(cell):
-    for img in cell.get("imgs", []):
-        src = (img.get("src") or img.get("data-src") or "").lower()
-        title = (img.get("title") or img.get("alt") or "").strip()
-        if title and ("portrait" in src or "/spieler" in src):
-            return title
-    for a in cell.get("links", []):
-        href = a.get("href", "")
-        title = (a.get("title") or "").strip()
-        if title and "/profil/spieler/" in href:
-            return title
-    return ""
-
-
-def _tm_player_photo(cell):
-    for img in cell.get("imgs", []):
-        src = (img.get("data-src") or img.get("src") or "").strip()
-        if src and ("portrait" in src.lower() or "/spieler" in src.lower()):
-            return src
-    return ""
-
-
-TRANSFERMARKT_INJURIES = "https://www.transfermarkt.nl/ajax-amsterdam/sperrenundverletzungen/verein/610"
-TRANSFERMARKT_RUMOURS = "https://www.transfermarkt.nl/ajax-amsterdam/geruechte/verein/610"
-
-
-def fetch_ajax_injuries():
-    out = []
-    seen = set()
-    try:
-        page = fetch_html(TRANSFERMARKT_INJURIES, 15)
-        parser = _TMTableParser()
-        parser.feed(page)
-        for row in parser.rows:
-            cells = row["cells"]
-            if len(cells) < 4:
-                continue
-            name = ""
-            for c in cells[:3]:
-                cand = _tm_player_name(c).strip()
-                if cand:
-                    name = cand
-                    break
-            if not name or name.lower() in seen:
-                continue
-
-            texts = [_tm_cell_text(c).strip() for c in cells[1:]]
-            details = [t for t in texts if t and name.lower() not in t.lower() and not re.fullmatch(r'\d{1,2}', t)]
-            reason = details[0] if len(details) >= 1 else "Geblesseerd / Geschorst"
-            until = ""
-            for d in details[1:]:
-                if re.search(r'\d{1,2}[./-]\d{1,2}|\b(?:jan|feb|mrt|apr|mei|jun|jul|aug|sep|okt|nov|dec|onbekend)\b', d, re.I):
-                    until = d
-                    break
-
-            seen.add(name.lower())
-            out.append({
-                "name": name,
-                "reason": reason,
-                "until": until or "Onbekend"
-            })
-    except Exception:
-        pass
-    return out
-
-
-def fetch_ajax_rumours():
-    incoming = []
-    outgoing = []
-    seen = set()
-    roster_names = {_norm_name(n) for _, n, _ in AJAX_ROSTER_2627}
-
-    try:
-        page = fetch_html(TRANSFERMARKT_RUMOURS, 15)
-        parser = _TMTableParser()
-        parser.feed(page)
-        for row in parser.rows:
-            cells = row["cells"]
-            if len(cells) < 3:
-                continue
-            name = ""
-            photo = ""
-            for c in cells[:3]:
-                cand = _tm_player_name(c).strip()
-                if cand:
-                    name = cand
-                    photo = _tm_player_photo(c)
-                    break
-            if not name or name.lower() in seen:
-                continue
-
-            club = ""
-            for c in cells[1:]:
-                for img in c.get("imgs", []):
-                    src = (img.get("src") or img.get("data-src") or "").lower()
-                    if "wappen" in src:
-                        alt = (img.get("alt") or img.get("title") or "").strip()
-                        if alt and "ajax" not in alt.lower():
-                            club = alt
-                            break
-                if not club:
-                    for a in c.get("links", []):
-                        href = a.get("href", "")
-                        if "/verein/" in href and "/610" not in href:
-                            title = (a.get("title") or "").strip()
-                            if title and "ajax" not in title.lower():
-                                club = title
-                                break
-                if club:
-                    break
-
-            texts = [_tm_cell_text(c).strip() for c in cells[1:]]
-            prob = "—"
-            market = "—"
-            rumour_date = ""
-            for t in texts:
-                if "%" in t and prob == "—":
-                    prob = t
-                elif ("€" in t or "mln" in t.lower() or "k" in t.lower() and re.search(r'\d', t)) and market == "—":
-                    market = t
-                elif re.search(r'\d{1,2}[./-]\d{1,2}[./-]\d{2,4}', t) and not rumour_date:
-                    rumour_date = t
-                elif not club and t and name.lower() not in t.lower() and "ajax" not in t.lower() and len(t) > 2:
-                    club = t
-
-            is_out = _norm_name(name) in roster_names
-            direction = "out" if is_out else "in"
-            seen.add(name.lower())
-
-            entry = {
-                "direction": direction,
-                "name": name,
-                "player": name,
-                "club": club or "Onbekende club",
-                "market": market,
-                "rating": prob,
-                "probability": prob,
-                "date": rumour_date,
-                "photo": photo
-            }
-            if is_out:
-                outgoing.append(entry)
-            else:
-                incoming.append(entry)
-    except Exception:
-        pass
-
-    return {"incoming": incoming, "outgoing": outgoing}
-
-
-class H(BaseHTTPRequestHandler):
-    def send_file(self, path, ctype):
-        data = open(path, "rb").read()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def send_json(self, obj, status=200):
-        data = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self):
-        p = urlparse(self.path).path
+    def _build():
+        stats = {}
         try:
-            if p == "/":
-                return self.send_file(os.path.join(BASE, "index.html"), "text/html; charset=utf-8")
-            if p == "/ajax-logo.png":
-                return self.send_file(os.path.join(BASE, "ajax-logo.png"), "image/png")
-            if p == "/api/version":
-                return self.send_json({"version": VERSION})
-            if p == "/api/squad":
-                players = fetch_squad()
-                team_games = max((x.get("games", 0) for x in players), default=0)
-                return self.send_json({"version": VERSION, "players": players, "team_games": team_games})
-            if p == "/api/injuries":
-                return self.send_json({"version": VERSION, "injuries": fetch_ajax_injuries()})
-            if p == "/api/rumours":
-                rumours = fetch_ajax_rumours()
-                return self.send_json({
-                    "version": VERSION,
-                    "incoming": rumours["incoming"],
-                    "outgoing": rumours["outgoing"],
-                    "rumours": rumours["incoming"] + rumours["outgoing"]
-                })
-            if p in ("/api/stand", "/api/standings"):
-                stand = fetch_stand()
-                return self.send_json({"version": VERSION, "stand": stand, "standings": stand})
-            if p == "/api/eredivisie-program":
-                prog = fetch_eredivisie_program()
-                today_iso = date.today().isoformat()
-                filtered = [m for m in prog if m.get("score") or m["date"] >= today_iso]
-                results = [m for m in filtered if m.get("state") == "finished"]
-                upcoming = [m for m in filtered if m.get("state") != "finished"]
-                return self.send_json({
-                    "version": VERSION,
-                    "matches": filtered,
-                    "program": upcoming,
-                    "upcoming": upcoming,
-                    "results": results,
-                    "uitslagen": results
-                })
-            if p == "/api/eredivisie-scorers":
-                scorers = fetch_eredivisie_scorers()
-                return self.send_json({"version": VERSION, "scorers": scorers, "topscorers": scorers})
-            if p == "/api/conference-stand":
-                stand = fetch_conference_stand()
-                return self.send_json({"version": VERSION, "stand": stand, "source": "SportScore"})
-            if p == "/api/matches":
-                matches = fetch_matches()
-                return self.send_json({"version": VERSION, "matches": matches})
-            if p == "/api/news":
-                items = fetch_news()
-                if not items:
-                    return self.send_json({"version": VERSION, "items": [], "error": "Geen getimede berichten gevonden."}, 502)
-                return self.send_json({"version": VERSION, "items": items, "featured": featured_voetbalprimeur(items)})
-            if p == "/api/refresh":
-                return self.send_json({"version": VERSION, "ok": True})
-            self.send_response(404)
-            self.end_headers()
-        except Exception as e:
-            self.send_json({"version": VERSION, "error": str(e)}, 500)
-
-    def log_message(self, *args):
-        pass
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8765"))
-    host = "0.0.0.0"
-    print(f"Ajax Nieuws {VERSION} draait op poort {port}")
-    ThreadingHTTPServer((host, port), H).serve_forever()
+            page = fetch_html(AFC_AJAX_SQUAD, 8)
+            parser = _SimpleTableParser()
+            parser.feed(page)
+            for table in parser.tables:
+                if not table:
+                    continue

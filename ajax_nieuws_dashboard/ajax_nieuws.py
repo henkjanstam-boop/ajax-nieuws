@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v3.0"
+VERSION = "v3.1"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -200,24 +200,31 @@ def _extract_kickoff_time(text):
     return ""
 
 
-def _parse_single_date(text):
+def _parse_single_date(text, default_year=None):
     """Leest een enkele wedstrijddatum uit een cel en negeert speelronde-datumbereiken."""
     if not text:
         return ""
     if re.search(r'\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*[-–]\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}', text):
         return ""
-    dm_num = re.search(r'\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b', text)
+    yr_fallback = default_year or date.today().year
+    dm_num = re.search(r'\b(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b', text)
     if dm_num:
         dd, mm, yy = dm_num.groups()
-        yy = f"20{yy}" if len(yy) == 2 else yy
+        if not yy:
+            # Vermijd verwarring met uitslagen zoals 1-1 of 2-1
+            if "-" in dm_num.group(0):
+                return ""
+            yr = yr_fallback
+        else:
+            yr = int(f"20{yy}") if len(yy) == 2 else int(yy)
         try:
-            return date(int(yy), int(mm), int(dd)).isoformat()
+            return date(yr, int(mm), int(dd)).isoformat()
         except ValueError:
             return ""
     dm_txt = re.search(r'\b(\d{1,2})\s+(' + "|".join(MONTHS.keys()) + r')(?:\s+(\d{4}))?\b', text, re.I)
     if dm_txt:
         dd, ms, yy = dm_txt.groups()
-        yr = int(yy) if yy else date.today().year
+        yr = int(yy) if yy else yr_fallback
         try:
             return date(yr, MONTHS[ms.lower()], int(dd)).isoformat()
         except ValueError:
@@ -268,14 +275,13 @@ def _parse_tm_spieltag(url):
                         if norm not in clubs_in_row:
                             clubs_in_row.append(norm)
 
-        # Alleen datum updaten uit rijen die daadwerkelijk een wedstrijd zijn of een dagkop zonder bereik
         row_date = ""
         for c in cells:
             cand_date = _parse_single_date(_tm_cell_text(c))
             if cand_date:
                 row_date = cand_date
                 break
-        if row_date and (len(clubs_in_row) >= 2 or len(texts) <= 2):
+        if row_date and (len(clubs_in_row) >= 2 or len(texts) <= 3):
             current_date = row_date
 
         row_time = _extract_kickoff_time(joined)
@@ -307,7 +313,6 @@ def _parse_tm_spieltag(url):
             if not score_str and not time_str and last_time:
                 time_str = last_time
 
-            use_date = current_date or date.today().isoformat()
             key = (home.lower(), away.lower())
             if key in seen:
                 continue
@@ -315,7 +320,7 @@ def _parse_tm_spieltag(url):
 
             state = "finished" if score_str else "upcoming"
             matches.append({
-                "date": use_date,
+                "date": current_date,
                 "time": time_str,
                 "kickoff": time_str,
                 "home": home,
@@ -385,12 +390,111 @@ def _parse_ajax_official_matches():
     return out
 
 
+def _scrape_dutch_eredivisie_feed():
+    """Haalt speeldagen, aanvangstijden en uitslagen uit Nederlandse voetbalsites (FCUpdate / VoetbalPrimeur)."""
+    lookup = {}
+    urls = [
+        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/programma-uitslagen",
+        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/programma",
+        "https://www.fcupdate.nl/voetbalcompetities/nederland/eredivisie/uitslagen",
+        "https://www.voetbalprimeur.nl/competities/eredivisie/programma",
+        "https://www.voetbalprimeur.nl/competities/eredivisie/uitslagen",
+    ]
+    month_alt = "|".join(MONTHS.keys())
+    today_yr = date.today().year
+
+    for url in urls:
+        try:
+            raw = fetch_html(url, 12)
+            # Splits op HTML-blokken zodat dagkoppen en wedstrijdregels netjes opeenvolgen
+            s = htmlmod.unescape(raw)
+            s = re.sub(r'<(?:br|/tr|/li|/div|/section|/article|/h[1-4]|/p)\b[^>]*>', '\n', s, flags=re.I)
+            s = re.sub(r'<[^>]+>', ' ', s)
+            lines = [re.sub(r'\s+', ' ', ln).strip() for ln in s.splitlines() if ln.strip()]
+
+            cur_date = ""
+            for i, ln in enumerate(lines):
+                # Herken dagkop zoals "Zaterdag 5 december 2026" of "zo 13 dec"
+                if len(ln) <= 45:
+                    dm = re.search(rf'\b(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?\b', ln, re.I)
+                    if dm:
+                        ds, ms, ys = dm.groups()
+                        yr = int(ys) if ys else today_yr
+                        try:
+                            cur_date = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
+                            continue
+                        except ValueError:
+                            pass
+
+                # Zoek naar twee bekende Eredivisie-clubs op dezelfde regel of direct opeenvolgende regels
+                window = " | ".join(lines[i:i + 4])
+                found_clubs = []
+                for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True):
+                    for m_club in re.finditer(rf'\b{re.escape(c)}\b', window, re.I):
+                        norm = _normalize_club(c)
+                        found_clubs.append((m_club.start(), norm))
+
+                found_clubs.sort(key=lambda x: x[0])
+                ordered_unique = []
+                for _, cname in found_clubs:
+                    if cname not in ordered_unique:
+                        ordered_unique.append(cname)
+
+                if len(ordered_unique) >= 2:
+                    h, a = ordered_unique[0], ordered_unique[1]
+                    key = (h.lower(), a.lower())
+                    info = lookup.setdefault(key, {})
+
+                    # Inline datum in het venster heeft voorrang, anders cur_date
+                    dm_inline = re.search(rf'\b(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?\b', window, re.I)
+                    if dm_inline:
+                        ds, ms, ys = dm_inline.groups()
+                        yr = int(ys) if ys else today_yr
+                        try:
+                            info["date"] = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
+                        except ValueError:
+                            pass
+                    elif cur_date and "date" not in info:
+                        info["date"] = cur_date
+
+                    tm = _extract_kickoff_time(window)
+                    if tm and "time" not in info:
+                        info["time"] = tm
+
+                    sc = re.search(r'\b(\d{1,2})\s*[-:]\s*(\d{1,2})\b', window)
+                    if sc:
+                        x1, x2 = int(sc.group(1)), int(sc.group(2))
+                        if not (x1 >= 11 and x2 in (0, 15, 30, 45)) and x1 <= 12 and x2 <= 12:
+                            info["score"] = f"{x1} - {x2}"
+        except Exception:
+            continue
+
+    return lookup
+
+
 def _enrich_schedule_details(matches):
-    """Synchroniseert exacte datums en aanvangstijden met ajax.nl, eredivisie.nl en nos.nl."""
+    """Synchroniseert exacte datums en aanvangstijden met Nederlandse bronnen en ajax.nl."""
     if not matches:
         return matches
 
-    # 1. Exacte Ajax-tijd en -datum overnemen uit de officiële Ajax-wedstrijdenparser
+    # 1. Nederlandse Eredivisie-feed (FCUpdate / VoetbalPrimeur) voor alle clubs
+    nl_feed = _scrape_dutch_eredivisie_feed()
+    for m in matches:
+        hit = nl_feed.get((m["home"].lower(), m["away"].lower()))
+        if hit:
+            if hit.get("date"):
+                m["date"] = hit["date"]
+            if hit.get("time") and not m.get("score"):
+                m["time"] = hit["time"]
+                m["kickoff"] = hit["time"]
+            if hit.get("score") and not m.get("score"):
+                m["score"] = hit["score"]
+                m["uitslag"] = hit["score"]
+                m["state"] = "finished"
+                m["status"] = "Eindstand"
+                m["status_label"] = "Eindstand"
+
+    # 2. Officiële Ajax-tijd en -datum van ajax.nl/wedstrijden (altijd leidend voor Ajax)
     ajax_official = _parse_ajax_official_matches()
     ajax_lookup = {
         (a["home"].lower(), a["away"].lower()): a
@@ -406,46 +510,12 @@ def _enrich_schedule_details(matches):
                 m["time"] = hit["time"]
                 m["kickoff"] = hit["time"]
 
-    # 2. Controleer datums en aanvangstijden op eredivisie.nl en nos.nl
-    month_alt = "|".join(MONTHS.keys())
-    for url in (
-        "https://eredivisie.nl/competitie/programma-uitslagen/",
-        "https://nos.nl/voetbal/eredivisie/programma-en-uitslagen"
-    ):
-        try:
-            page = fetch_html(url, 12)
-            text = clean(page)
-            for m in matches:
-                h = m["home"]
-                a = m["away"]
-                h_variants = [h, h.replace(" Rotterdam", ""), h.replace("N.E.C. Nijmegen", "NEC"), h.replace("sc ", "")]
-                a_variants = [a, a.replace(" Rotterdam", ""), a.replace("N.E.C. Nijmegen", "NEC"), a.replace("sc ", "")]
-                h_alt = "|".join(re.escape(x) for x in set(h_variants) if x)
-                a_alt = "|".join(re.escape(x) for x in set(a_variants) if x)
-
-                pat = re.compile(
-                    rf'(?:(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?.{{0,45}}?)?'
-                    rf'(?:({h_alt})\s+(?:(\d{{2}}:\d{{2}})\s+)?({a_alt})|(\d{{2}}:\d{{2}})\s+({h_alt})\s*[-–]\s*({a_alt}))',
-                    re.I
-                )
-                hit = pat.search(text)
-                if hit:
-                    ds, ms, ys, _, tm1, _, tm2, _, _ = hit.groups()
-                    if ds and ms:
-                        yr = int(ys) if ys else int(m["date"][:4])
-                        try:
-                            m["date"] = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
-                        except ValueError:
-                            pass
-                    tm = tm1 or tm2 or ""
-                    if tm and not m.get("score") and "ajax" not in h.lower() and "ajax" not in a.lower():
-                        m["time"] = tm
-                        m["kickoff"] = tm
-                    elif tm and not m.get("time"):
-                        m["time"] = tm
-                        m["kickoff"] = tm
-        except Exception:
-            continue
+    # 3. Vangnet voor wedstrijden zonder datum: erf datum van meest nabije speelronde-genoot
+    known_dates = sorted(m["date"] for m in matches if m.get("date"))
+    fallback_date = known_dates[-1] if known_dates else date.today().isoformat()
+    for m in matches:
+        if not m.get("date"):
+            m["date"] = fallback_date
 
     return matches
 

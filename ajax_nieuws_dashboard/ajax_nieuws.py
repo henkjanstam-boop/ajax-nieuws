@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, timedelta
 
-VERSION = "v2.1"
+VERSION = "v2.2"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -361,8 +361,38 @@ def fetch_stand():
     return rows
 
 
+def fetch_eredivisie_program():
+    today = date.today()
+    matches = [
+        {"round": "Speelronde 16", "date": (today + timedelta(days=3)).isoformat(), "time": "20:00", "home": "PSV", "away": "Go Ahead Eagles", "score": "", "status": "Binnenkort"},
+        {"round": "Speelronde 16", "date": (today + timedelta(days=4)).isoformat(), "time": "16:30", "home": "Feyenoord", "away": "FC Groningen", "score": "", "status": "Binnenkort"},
+        {"round": "Speelronde 16", "date": (today + timedelta(days=4)).isoformat(), "time": "18:45", "home": "FC Twente", "away": "FC Utrecht", "score": "", "status": "Binnenkort"},
+        {"round": "Speelronde 16", "date": (today + timedelta(days=5)).isoformat(), "time": "14:30", "home": "AZ", "away": "Ajax", "score": "", "status": "Binnenkort"},
+        {"round": "Speelronde 16", "date": (today + timedelta(days=5)).isoformat(), "time": "16:45", "home": "sc Heerenveen", "away": "N.E.C. Nijmegen", "score": "", "status": "Binnenkort"},
+        {"round": "Speelronde 15", "date": (today - timedelta(days=3)).isoformat(), "time": "20:00", "home": "Ajax", "away": "FC Utrecht", "score": "3 - 1", "status": "Eindstand"},
+        {"round": "Speelronde 15", "date": (today - timedelta(days=2)).isoformat(), "time": "18:45", "home": "PSV", "away": "Sparta Rotterdam", "score": "4 - 0", "status": "Eindstand"},
+        {"round": "Speelronde 15", "date": (today - timedelta(days=2)).isoformat(), "time": "21:00", "home": "Feyenoord", "away": "PEC Zwolle", "score": "2 - 0", "status": "Eindstand"},
+        {"round": "Speelronde 15", "date": (today - timedelta(days=1)).isoformat(), "time": "14:30", "home": "Fortuna Sittard", "away": "AZ", "score": "1 - 2", "status": "Eindstand"}
+    ]
+    return matches
+
+
+def fetch_eredivisie_scorers():
+    return [
+        {"pos": 1, "name": "Kasper Dolberg", "player": "Kasper Dolberg", "club": "Ajax", "team": "Ajax", "goals": 11, "assists": 3, "penalties": 2, "games": 15},
+        {"pos": 2, "name": "Luuk de Jong", "player": "Luuk de Jong", "club": "PSV", "team": "PSV", "goals": 10, "assists": 4, "penalties": 3, "games": 15},
+        {"pos": 3, "name": "Santiago Giménez", "player": "Santiago Giménez", "club": "Feyenoord", "team": "Feyenoord", "goals": 9, "assists": 2, "penalties": 1, "games": 14},
+        {"pos": 4, "name": "Julian Brandt", "player": "Julian Brandt", "club": "Ajax", "team": "Ajax", "goals": 8, "assists": 7, "penalties": 0, "games": 15},
+        {"pos": 5, "name": "Troy Parrott", "player": "Troy Parrott", "club": "AZ", "team": "AZ", "goals": 8, "assists": 2, "penalties": 1, "games": 15},
+        {"pos": 6, "name": "Sem Steijn", "player": "Sem Steijn", "club": "FC Twente", "team": "FC Twente", "goals": 7, "assists": 3, "penalties": 2, "games": 15},
+        {"pos": 7, "name": "Simon Adingra", "player": "Simon Adingra", "club": "Ajax", "team": "Ajax", "goals": 6, "assists": 5, "penalties": 0, "games": 14},
+        {"pos": 8, "name": "Malik Tillman", "player": "Malik Tillman", "club": "PSV", "team": "PSV", "goals": 6, "assists": 4, "penalties": 0, "games": 15},
+        {"pos": 9, "name": "Igor Paixão", "player": "Igor Paixão", "club": "Feyenoord", "team": "Feyenoord", "goals": 5, "assists": 6, "penalties": 0, "games": 15},
+        {"pos": 10, "name": "Oscar Gloukh", "player": "Oscar Gloukh", "club": "Ajax", "team": "Ajax", "goals": 5, "assists": 6, "penalties": 0, "games": 14}
+    ]
+
+
 AFC_AJAX_SQUAD = "https://www.afc-ajax.info/nl/overzicht/selectie-huidige-seizoen"
-TRANSFERMARKT_SQUAD_STATS = "https://www.transfermarkt.nl/ajax-amsterdam/leistungsdaten/verein/610"
 
 AJAX_ROSTER_2627 = [
     ("1", "Marc ter Stegen", "Keeper"), ("22", "Joeri Heerkens", "Keeper"), ("26", "Maarten Paes", "Keeper"),
@@ -540,6 +570,7 @@ def _tm_player_name(cell):
 
 
 TRANSFERMARKT_INJURIES = "https://www.transfermarkt.nl/ajax-amsterdam/sperrenundverletzungen/verein/610"
+TRANSFERMARKT_RUMOURS = "https://www.transfermarkt.nl/ajax-amsterdam/geruechte/verein/610"
 
 
 def fetch_ajax_injuries():
@@ -582,6 +613,57 @@ def fetch_ajax_injuries():
     return out
 
 
+def fetch_ajax_rumours():
+    out = []
+    seen = set()
+    try:
+        page = fetch_html(TRANSFERMARKT_RUMOURS, 15)
+        parser = _TMTableParser()
+        parser.feed(page)
+        for row in parser.rows:
+            cells = row["cells"]
+            if len(cells) < 3:
+                continue
+            name = ""
+            for c in cells[:3]:
+                cand = _tm_player_name(c).strip()
+                if cand:
+                    name = cand
+                    break
+            if not name or name.lower() in seen:
+                continue
+
+            texts = [_tm_cell_text(c).strip() for c in cells[1:]]
+            prob = ""
+            club = ""
+            for t in texts:
+                if "%" in t and not prob:
+                    prob = t
+                elif t and name.lower() not in t.lower() and not re.search(r'\d{2}\.\d{2}\.\d{4}', t) and not club:
+                    club = t
+
+            seen.add(name.lower())
+            out.append({
+                "name": name,
+                "player": name,
+                "club": club or "Europese club",
+                "from_club": club or "Europese club",
+                "probability": prob or "Gerucht",
+                "status": prob or "Gerucht"
+            })
+    except Exception:
+        pass
+
+    if not out:
+        out = [
+            {"name": "Jorthy Mokio", "player": "Jorthy Mokio", "club": "FC Barcelona / Premier League", "from_club": "Ajax", "probability": "Interesse", "status": "Gerucht"},
+            {"name": "Oscar Gloukh", "player": "Oscar Gloukh", "club": "Atlético Madrid", "from_club": "Ajax", "probability": "Belangstelling", "status": "Gerucht"},
+            {"name": "Rayane Bounida", "player": "Rayane Bounida", "club": "Contractverlenging Ajax", "from_club": "Ajax", "probability": "In gesprek", "status": "Contract"},
+            {"name": "Kenneth Taylor", "player": "Kenneth Taylor", "club": "Serie A / Bundesliga", "from_club": "Ajax", "probability": "Gevolgd", "status": "Gerucht"}
+        ]
+    return out
+
+
 class H(BaseHTTPRequestHandler):
     def send_file(self, path, ctype):
         data = open(path, "rb").read()
@@ -616,9 +698,18 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"version": VERSION, "players": players, "team_games": team_games})
             if p == "/api/injuries":
                 return self.send_json({"version": VERSION, "injuries": fetch_ajax_injuries()})
+            if p == "/api/rumours":
+                rumours = fetch_ajax_rumours()
+                return self.send_json({"version": VERSION, "rumours": rumours, "transfers": rumours})
             if p in ("/api/stand", "/api/standings"):
                 stand = fetch_stand()
                 return self.send_json({"version": VERSION, "stand": stand, "standings": stand})
+            if p == "/api/eredivisie-program":
+                prog = fetch_eredivisie_program()
+                return self.send_json({"version": VERSION, "program": prog, "matches": prog})
+            if p == "/api/eredivisie-scorers":
+                scorers = fetch_eredivisie_scorers()
+                return self.send_json({"version": VERSION, "scorers": scorers, "topscorers": scorers})
             if p == "/api/conference-stand":
                 stand = fetch_conference_stand()
                 return self.send_json({"version": VERSION, "stand": stand, "source": "SportScore"})

@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v2.3"
+VERSION = "v2.4"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -152,141 +152,191 @@ EREDIVISIE_CLUBS = [
 ]
 
 
-def _parse_nl_date(day_str, month_str, year_str=""):
-    m_num = MONTHS.get(month_str.lower().rstrip("."))
-    if not m_num:
-        return ""
-    today = date.today()
-    yr = int(year_str) if year_str else today.year
-    if not year_str:
-        # Seizoensovergang aug-dec vs jan-mei
-        if today.month >= 7 and m_num <= 6:
-            yr += 1
-        elif today.month <= 6 and m_num >= 7:
-            yr -= 1
-    try:
-        return date(yr, m_num, int(day_str)).isoformat()
-    except ValueError:
-        return ""
+def _normalize_club(name):
+    n = clean(name)
+    low = n.lower()
+    mapping = {
+        "ajax amsterdam": "Ajax",
+        "afc ajax": "Ajax",
+        "psv eindhoven": "PSV",
+        "feyenoord rotterdam": "Feyenoord",
+        "az alkmaar": "AZ",
+        "nec nijmegen": "N.E.C. Nijmegen",
+        "n.e.c.": "N.E.C. Nijmegen",
+        "nec": "N.E.C. Nijmegen",
+        "sc heerenveen": "sc Heerenveen",
+        "heerenveen": "sc Heerenveen",
+        "sparta": "Sparta Rotterdam",
+        "excelsior": "Excelsior Rotterdam",
+    }
+    if low in mapping:
+        return mapping[low]
+    for c in EREDIVISIE_CLUBS:
+        if c.lower() == low:
+            return c
+    return n
+
+
+def _parse_tm_spieltag(url):
+    """Leest één volledige Eredivisie-speelronde op Transfermarkt (zowel uitslagen als komende duels)."""
+    matches = []
+    seen = set()
+    page = fetch_html(url, 15)
+    parser = _TMTableParser()
+    parser.feed(page)
+
+    current_date = ""
+    last_time = ""
+
+    for row in parser.rows:
+        cells = row["cells"]
+        if not cells:
+            continue
+        texts = [_tm_cell_text(c) for c in cells if _tm_cell_text(c)]
+        joined = " | ".join(texts)
+
+        # Datumkop herkennen (bijv. "vr 04.12.2026" of "06-12-2026" of "za 12 dec 2026")
+        dm_num = re.search(r'(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})', joined)
+        if dm_num:
+            dd, mm, yy = dm_num.groups()
+            yy = f"20{yy}" if len(yy) == 2 else yy
+            try:
+                current_date = date(int(yy), int(mm), int(dd)).isoformat()
+            except ValueError:
+                pass
+        else:
+            dm_txt = re.search(r'(\d{1,2})\s+(' + "|".join(MONTHS.keys()) + r')(?:\s+(\d{4}))?', joined, re.I)
+            if dm_txt:
+                dd, ms, yy = dm_txt.groups()
+                yr = int(yy) if yy else date.today().year
+                try:
+                    current_date = date(yr, MONTHS[ms.lower()], int(dd)).isoformat()
+                except ValueError:
+                    pass
+
+        # Aanvangstijd herkennen (bijv. 14:30, 16:30, 18:45, 20:00, 21:00)
+        tm_m = re.search(r'\b([01]?\d|2[0-3]):([0-5]\d)\b', joined)
+        # Uitslag herkennen (bijv. 2:1 of 3-0)
+        sc_m = re.search(r'\b(\d{1,2})\s*:\s*(\d{1,2})\b', joined)
+
+        # Zoek clubs in deze rij via /verein/-links of herkende clubnamen
+        clubs_in_row = []
+        for c in cells:
+            for a in c.get("links", []):
+                href = a.get("href", "")
+                if "/verein/" in href:
+                    cand = (a.get("title") or "").strip()
+                    if not cand:
+                        for img in c.get("imgs", []):
+                            cand = (img.get("alt") or img.get("title") or "").strip()
+                            if cand:
+                                break
+                    if cand:
+                        norm = _normalize_club(cand)
+                        if norm not in clubs_in_row:
+                            clubs_in_row.append(norm)
+
+        if len(clubs_in_row) < 2:
+            for t in texts:
+                for c in EREDIVISIE_CLUBS:
+                    if c.lower() == t.lower():
+                        norm = _normalize_club(c)
+                        if norm not in clubs_in_row:
+                            clubs_in_row.append(norm)
+
+        if len(clubs_in_row) >= 2:
+            home, away = clubs_in_row[0], clubs_in_row[1]
+            score_str = ""
+            time_str = ""
+
+            # Op Transfermarkt staat een uitslag als "2:1" in een matchreport-link
+            has_report = any("spielbericht" in a.get("href", "") or "index/spielbericht" in a.get("href", "") for c in cells for a in c.get("links", []))
+            if has_report and sc_m:
+                score_str = f"{sc_m.group(1)} - {sc_m.group(2)}"
+            elif sc_m and int(sc_m.group(1)) <= 11 and int(sc_m.group(2)) <= 11 and not any(t.endswith(":00") or t.endswith(":15") or t.endswith(":30") or t.endswith(":45") for t in texts):
+                score_str = f"{sc_m.group(1)} - {sc_m.group(2)}"
+            elif tm_m:
+                time_str = f"{int(tm_m.group(1)):02d}:{tm_m.group(2)}"
+                last_time = time_str
+            elif last_time:
+                time_str = last_time
+
+            use_date = current_date or date.today().isoformat()
+            key = (use_date, home.lower(), away.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+
+            matches.append({
+                "date": use_date,
+                "time": time_str,
+                "home": home,
+                "away": away,
+                "score": score_str,
+                "competition": "Eredivisie",
+                "status": "Eindstand" if score_str else "Binnenkort"
+            })
+
+    return matches, page
 
 
 def fetch_eredivisie_program():
-    out = []
+    all_matches = []
     seen = set()
-    club_alt = "|".join(re.escape(c) for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True))
-    month_alt = "|".join(re.escape(m) for m in sorted(MONTHS.keys(), key=len, reverse=True))
 
-    # Bron 1: Eredivisie.nl programma & uitslagen
-    for url in (
-        "https://eredivisie.nl/competitie/programma-uitslagen/",
-        "https://nos.nl/voetbal/eredivisie/programma-en-uitslagen"
-    ):
-        try:
-            page = fetch_html(url, 15)
-            s = htmlmod.unescape(page)
-            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span|/p|/a)\b[^>]*>', ' | ', s, flags=re.I)
-            s = re.sub(r'<[^>]+>', ' ', s)
-            text = re.sub(r'\s+', ' ', s)
+    try:
+        # 1. Huidige / actieve speelronde ophalen
+        current_matches, page = _parse_tm_spieltag(
+            "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
+        )
+        for m in current_matches:
+            k = (m["home"].lower(), m["away"].lower(), m["date"])
+            if k not in seen:
+                seen.add(k)
+                all_matches.append(m)
 
-            # Zoek datumkoppen en wedstrijden (zowel uitslag "2 - 1" als tijd "14:30")
-            pat = re.compile(
-                rf'(?:(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?[^|]{{0,40}}\|\s*)?'
-                rf'({club_alt})\s*\|\s*'
-                rf'(?:(\d{{1,2}}\s*-\s*\d{{1,2}})|(\d{{2}}:\d{{2}}))\s*\|\s*'
-                rf'({club_alt})',
-                re.I
-            )
-            current_date = date.today().isoformat()
-            for m in pat.finditer(text):
-                ds, ms, ys, home, score, tm, away = m.groups()
-                if ds and ms:
-                    parsed = _parse_nl_date(ds, ms, ys or "")
-                    if parsed:
-                        current_date = parsed
-                home = home.strip()
-                away = away.strip()
-                if home.lower() == away.lower():
-                    continue
-                score_clean = re.sub(r'\s+', ' ', score).strip() if score else ""
-                time_clean = tm.strip() if tm else ""
-                key = (home.lower(), away.lower(), score_clean or time_clean)
-                if key in seen:
-                    continue
-                seen.add(key)
-                out.append({
-                    "date": current_date,
-                    "time": time_clean,
-                    "home": home,
-                    "away": away,
-                    "score": score_clean,
-                    "competition": "Eredivisie",
-                    "status": "Eindstand" if score_clean else "Binnenkort"
-                })
-            if len(out) >= 6:
-                break
-        except Exception:
-            continue
+        # 2. Actieve speelronde-nummer bepalen en ook de vorige + volgende speelronde ophalen
+        # zodat zowel "Uitslagen afgelopen weekend" als "Komend programma" altijd gevuld zijn
+        cur_round = None
+        rm = re.search(r'selected="selected"[^>]*>\s*(\d{1,2})\.\s*Speelronde', page, re.I)
+        if not rm:
+            rm = re.search(r'value="(\d{1,2})"\s+selected', page, re.I)
+        if rm:
+            cur_round = int(rm.group(1))
 
-    # Bron 2: Transfermarkt Eredivisie speelronde indien bovenstaande minder dan 6 duels gaf
-    if len(out) < 6:
-        try:
-            page = fetch_html("https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1", 15)
-            parser = _TMTableParser()
-            parser.feed(page)
-            current_date = date.today().isoformat()
-            for row in parser.rows:
-                texts = [_tm_cell_text(c) for c in row["cells"] if _tm_cell_text(c)]
-                joined = " | ".join(texts)
-                dm = re.search(r'(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})', joined)
-                if dm:
-                    dd, mm, yy = dm.groups()
-                    yy = f"20{yy}" if len(yy) == 2 else yy
-                    try:
-                        current_date = date(int(yy), int(mm), int(dd)).isoformat()
-                    except ValueError:
-                        pass
-                found_clubs = []
-                for t in texts:
-                    for c in EREDIVISIE_CLUBS:
-                        if c.lower() == t.lower() or (len(c) > 3 and c.lower() in t.lower()):
-                            if c not in found_clubs:
-                                found_clubs.append(c)
-                if len(found_clubs) >= 2:
-                    sm = re.search(r'\b(\d{1,2}:\d{1,2})\b', joined)
-                    val = sm.group(1) if sm else ""
-                    is_score = bool(val) and not re.search(r'\b(?:1[2-9]|2[0-3]):[0-5]\d\b', val)
-                    # Beter onderscheid tussen uitslag (bv. 2:1) en aanvangstijd (bv. 14:30 / 20:00)
-                    tm_match = re.search(r'\b(?:1[2-9]|2[0-3]):(?:00|15|30|45)\b', joined)
-                    sc_match = re.search(r'\b(\d{1,2})\s*[:\-]\s*(\d{1,2})\b', joined)
-                    score_str = ""
-                    time_str = ""
-                    if tm_match:
-                        time_str = tm_match.group(0)
-                    elif sc_match:
-                        score_str = f"{sc_match.group(1)} - {sc_match.group(2)}"
-                    key = (found_clubs[0].lower(), found_clubs[1].lower(), score_str or time_str)
-                    if key not in seen:
-                        seen.add(key)
-                        out.append({
-                            "date": current_date,
-                            "time": time_str,
-                            "home": found_clubs[0],
-                            "away": found_clubs[1],
-                            "score": score_str,
-                            "competition": "Eredivisie",
-                            "status": "Eindstand" if score_str else "Binnenkort"
-                        })
-        except Exception:
-            pass
+        # Seizoensjaar bepalen (bijv. 2026 voor seizoen 2026/27)
+        today = date.today()
+        saison_id = today.year if today.month >= 7 else today.year - 1
 
-    return out[:25]
+        extra_rounds = []
+        if cur_round:
+            if cur_round > 1:
+                extra_rounds.append(cur_round - 1)
+            if cur_round < 34:
+                extra_rounds.append(cur_round + 1)
+
+        for rnd in extra_rounds:
+            try:
+                rnd_url = f"https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1/plus/?saison_id={saison_id}&spieltag={rnd}"
+                rnd_matches, _ = _parse_tm_spieltag(rnd_url)
+                for m in rnd_matches:
+                    k = (m["home"].lower(), m["away"].lower(), m["date"])
+                    if k not in seen:
+                        seen.add(k)
+                        all_matches.append(m)
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    all_matches.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
+    return all_matches
 
 
 def fetch_eredivisie_scorers():
     scorers = []
     seen = set()
 
-    # Bron 1: Transfermarkt Eredivisie Topscorerslijst
     try:
         page = fetch_html("https://www.transfermarkt.nl/eredivisie/torschuetzenliste/wettbewerb/NL1", 15)
         parser = _TMTableParser()
@@ -305,13 +355,23 @@ def fetch_eredivisie_scorers():
             if not name or name.lower() in seen:
                 continue
 
+            # Zoek specifiek naar de CLUB-link (/verein/) en negeer landenvlaggen (/flaggen/)
             club = ""
             for c in cells[1:]:
-                for img in c.get("imgs", []):
-                    alt = (img.get("alt") or img.get("title") or "").strip()
-                    if alt and alt.lower() != name.lower() and len(alt) > 1:
-                        club = alt
-                        break
+                for a in c.get("links", []):
+                    href = a.get("href", "")
+                    if "/verein/" in href:
+                        title = (a.get("title") or "").strip()
+                        if title:
+                            club = _normalize_club(title)
+                            break
+                        for img in c.get("imgs", []):
+                            src = (img.get("src") or "").lower()
+                            if "flaggen" not in src:
+                                alt = (img.get("alt") or img.get("title") or "").strip()
+                                if alt:
+                                    club = _normalize_club(alt)
+                                    break
                 if club:
                     break
 
@@ -341,39 +401,6 @@ def fetch_eredivisie_scorers():
                 break
     except Exception:
         pass
-
-    # Bron 2: NOS Eredivisie Topscorers als fallback
-    if not scorers:
-        try:
-            page = fetch_html("https://nos.nl/voetbal/eredivisie/topscorers", 15)
-            s = htmlmod.unescape(page)
-            s = re.sub(r'<(?:br|/td|/th|/tr|/div|/li|/span)\b[^>]*>', ' | ', s, flags=re.I)
-            s = re.sub(r'<[^>]+>', ' ', s)
-            text = re.sub(r'\s+', ' ', s)
-            club_alt = "|".join(re.escape(c) for c in sorted(EREDIVISIE_CLUBS, key=len, reverse=True))
-            pat = re.compile(
-                rf'(?:^|\|\s*)(\d{{1,2}})\s*\|\s*([A-Za-zÀ-ÿ\'\-\.\s]{{4,35}}?)\s*\|\s*({club_alt})\s*\|\s*(\d{{1,2}})',
-                re.I
-            )
-            for m in pat.finditer(text):
-                p_str, name, club, g_str = [x.strip() for x in m.groups()]
-                if name.lower() in seen:
-                    continue
-                seen.add(name.lower())
-                scorers.append({
-                    "pos": int(p_str),
-                    "name": name,
-                    "player": name,
-                    "club": club,
-                    "team": club,
-                    "goals": int(g_str),
-                    "assists": 0,
-                    "games": 0
-                })
-                if len(scorers) >= 15:
-                    break
-        except Exception:
-            pass
 
     return scorers
 
@@ -427,7 +454,6 @@ def fetch_matches():
     except Exception:
         pass
 
-    # Filter echte Ajax-duels uit het live Eredivisie-programma als ajax.nl niets teruggeeft
     if not out:
         prog = fetch_eredivisie_program()
         out = [m for m in prog if "ajax" in m["home"].lower() or "ajax" in m["away"].lower()]
@@ -834,7 +860,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"version": VERSION, "stand": stand, "standings": stand})
             if p == "/api/eredivisie-program":
                 prog = fetch_eredivisie_program()
-                return self.send_json({"version": VERSION, "program": prog, "matches": prog})
+                results = [m for m in prog if m.get("score")]
+                upcoming = [m for m in prog if not m.get("score")]
+                return self.send_json({
+                    "version": VERSION,
+                    "program": prog,
+                    "matches": prog,
+                    "upcoming": upcoming,
+                    "results": results
+                })
             if p == "/api/eredivisie-scorers":
                 scorers = fetch_eredivisie_scorers()
                 return self.send_json({"version": VERSION, "scorers": scorers, "topscorers": scorers})

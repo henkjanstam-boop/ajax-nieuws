@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.6"
+VERSION = "v3.7"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -578,7 +578,6 @@ def _build_eredivisie_program():
     tt818_url = "https://teletekst-data.nos.nl/json/818"
     tt819_url = "https://teletekst-data.nos.nl/json/819"
 
-    # Stap 1: Haal Transfermarkt speelronde, gesamtspeelplan, NOS Teletekst 818/819 en Ajax.nl parallel op
     pages = _fetch_many([tm_main_url, tm_full_url, tt818_url, tt819_url, AJAX_MATCHES], timeout=6)
 
     tt_lookup = _parse_nos_teletekst([pages.get(tt818_url, ""), pages.get(tt819_url, "")])
@@ -597,7 +596,6 @@ def _build_eredivisie_program():
             seen.add(k)
             all_matches.append(m)
 
-    # Stap 2: Haal indien nodig 1 aangrenzende speelronde op van Transfermarkt
     cur_round = None
     sel_block = re.search(r'<select[^>]+name=["\']spieltag["\'][^>]*>(.*?)</select>', tm_page, re.I | re.S)
     if sel_block:
@@ -627,7 +625,6 @@ def _build_eredivisie_program():
         except Exception:
             pass
 
-    # Stap 3: Verrijk met Transfermarkt gesamtspeelplan & NOS Teletekst 818/819 (inclusief live tussenstanden)
     for m in all_matches:
         key = (m["home"].lower(), m["away"].lower())
         for src_lookup in (full_lookup, tt_lookup):
@@ -660,7 +657,6 @@ def _build_eredivisie_program():
                     m["status"] = "Eindstand"
                     m["status_label"] = "Eindstand"
 
-    # Stap 4: Officiële Ajax.nl-tijd als extra borging
     ajax_official = _parse_ajax_html(pages.get(AJAX_MATCHES, ""))
     ajax_lookup = {
         (a["home"].lower(), a["away"].lower()): a
@@ -676,7 +672,6 @@ def _build_eredivisie_program():
                 m["time"] = hit["time"]
                 m["kickoff"] = hit["time"]
 
-    # Stap 5: Vangnet voor eventuele ontbrekende datums
     finished_dates = sorted(m["date"] for m in all_matches if m.get("score") and m.get("date"))
     upcoming_dates = sorted(m["date"] for m in all_matches if not m.get("score") and m.get("date"))
     for m in all_matches:
@@ -1236,7 +1231,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(BASE, "index.html"), "text/html; charset=utf-8")
             if p == "/ajax-logo.png":
                 return self.send_file(os.path.join(BASE, "ajax-logo.png"), "image/png")
-                if p == "/manifest.json":
+            if p == "/manifest.json":
                 return self.send_file(os.path.join(BASE, "manifest.json"), "application/manifest+json; charset=utf-8")
             if p == "/service-worker.js":
                 return self.send_file(os.path.join(BASE, "service-worker.js"), "application/javascript; charset=utf-8")

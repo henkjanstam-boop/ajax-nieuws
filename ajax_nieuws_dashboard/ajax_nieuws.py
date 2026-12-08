@@ -1236,6 +1236,10 @@ class H(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(BASE, "index.html"), "text/html; charset=utf-8")
             if p == "/ajax-logo.png":
                 return self.send_file(os.path.join(BASE, "ajax-logo.png"), "image/png")
+                if p == "/manifest.json":
+                return self.send_file(os.path.join(BASE, "manifest.json"), "application/manifest+json; charset=utf-8")
+            if p == "/service-worker.js":
+                return self.send_file(os.path.join(BASE, "service-worker.js"), "application/javascript; charset=utf-8")
             if p == "/api/version":
                 return self.send_json({"version": VERSION})
             if p == "/api/squad":

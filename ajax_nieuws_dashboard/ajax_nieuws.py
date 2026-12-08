@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v2.4"
+VERSION = "v2.5"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -148,7 +148,7 @@ EREDIVISIE_CLUBS = [
     "ADO Den Haag", "Ajax", "AZ", "Excelsior Rotterdam", "Excelsior", "FC Groningen",
     "FC Twente", "FC Utrecht", "Feyenoord", "Fortuna Sittard", "Go Ahead Eagles",
     "N.E.C. Nijmegen", "NEC", "PEC Zwolle", "PSV", "SC Cambuur", "sc Heerenveen",
-    "Heerenveen", "Sparta Rotterdam", "Sparta", "Telstar", "Willem II"
+    "Heerenveen", "Sparta Rotterdam", "Sparta", "SC Telstar", "Telstar", "Willem II"
 ]
 
 
@@ -168,12 +168,14 @@ def _normalize_club(name):
         "heerenveen": "sc Heerenveen",
         "sparta": "Sparta Rotterdam",
         "excelsior": "Excelsior Rotterdam",
+        "sc telstar": "Telstar",
+        "telstar": "Telstar",
     }
     if low in mapping:
         return mapping[low]
     for c in EREDIVISIE_CLUBS:
         if c.lower() == low:
-            return c
+            return mapping.get(c.lower(), c)
     return n
 
 
@@ -214,12 +216,7 @@ def _parse_tm_spieltag(url):
                 except ValueError:
                     pass
 
-        # Aanvangstijd herkennen (bijv. 14:30, 16:30, 18:45, 20:00, 21:00)
-        tm_m = re.search(r'\b([01]?\d|2[0-3]):([0-5]\d)\b', joined)
-        # Uitslag herkennen (bijv. 2:1 of 3-0)
-        sc_m = re.search(r'\b(\d{1,2})\s*:\s*(\d{1,2})\b', joined)
-
-        # Zoek clubs in deze rij via /verein/-links of herkende clubnamen
+        # Zoek clubs in deze rij via /verein/-links
         clubs_in_row = []
         for c in cells:
             for a in c.get("links", []):
@@ -228,9 +225,11 @@ def _parse_tm_spieltag(url):
                     cand = (a.get("title") or "").strip()
                     if not cand:
                         for img in c.get("imgs", []):
-                            cand = (img.get("alt") or img.get("title") or "").strip()
-                            if cand:
-                                break
+                            src = (img.get("src") or "").lower()
+                            if "flaggen" not in src:
+                                cand = (img.get("alt") or img.get("title") or "").strip()
+                                if cand:
+                                    break
                     if cand:
                         norm = _normalize_club(cand)
                         if norm not in clubs_in_row:
@@ -244,22 +243,33 @@ def _parse_tm_spieltag(url):
                         if norm not in clubs_in_row:
                             clubs_in_row.append(norm)
 
-        if len(clubs_in_row) >= 2:
+        if len(clubs_in_row) >= 2 and clubs_in_row[0] != clubs_in_row[1]:
             home, away = clubs_in_row[0], clubs_in_row[1]
             score_str = ""
             time_str = ""
 
-            # Op Transfermarkt staat een uitslag als "2:1" in een matchreport-link
-            has_report = any("spielbericht" in a.get("href", "") or "index/spielbericht" in a.get("href", "") for c in cells for a in c.get("links", []))
-            if has_report and sc_m:
-                score_str = f"{sc_m.group(1)} - {sc_m.group(2)}"
-            elif sc_m and int(sc_m.group(1)) <= 11 and int(sc_m.group(2)) <= 11 and not any(t.endswith(":00") or t.endswith(":15") or t.endswith(":30") or t.endswith(":45") for t in texts):
-                score_str = f"{sc_m.group(1)} - {sc_m.group(2)}"
-            elif tm_m:
-                time_str = f"{int(tm_m.group(1)):02d}:{tm_m.group(2)}"
-                last_time = time_str
-            elif last_time:
-                time_str = last_time
+            # Zoek cel met uitslag (bijv. "2:1") of aanvangstijd (bijv. "14:30" / "20:00")
+            for c in cells:
+                ct = _tm_cell_text(c)
+                if not ct:
+                    continue
+                # Uitslag heeft vorm "0:0" t/m "12:12" en staat niet op kwartier-tijden (12:15, 14:30, 16:30, 16:45, 18:45, 20:00, 21:00)
+                if re.fullmatch(r'\d{1,2}\s*[:\-]\s*\d{1,2}', ct):
+                    a_num, b_num = [int(x) for x in re.split(r'[:\-]', ct)]
+                    is_kickoff = (a_num >= 12 and b_num in (0, 15, 30, 45))
+                    if is_kickoff:
+                        time_str = f"{a_num:02d}:{b_num:02d}"
+                        last_time = time_str
+                    elif a_num <= 12 and b_num <= 12:
+                        score_str = f"{a_num} - {b_num}"
+
+            if not score_str and not time_str:
+                tm_m = re.search(r'\b(1[2-9]|2[0-3]):(00|15|30|45)\b', joined)
+                if tm_m:
+                    time_str = tm_m.group(0)
+                    last_time = time_str
+                elif last_time:
+                    time_str = last_time
 
             use_date = current_date or date.today().isoformat()
             key = (use_date, home.lower(), away.lower())
@@ -285,7 +295,6 @@ def fetch_eredivisie_program():
     seen = set()
 
     try:
-        # 1. Huidige / actieve speelronde ophalen
         current_matches, page = _parse_tm_spieltag(
             "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
         )
@@ -295,8 +304,6 @@ def fetch_eredivisie_program():
                 seen.add(k)
                 all_matches.append(m)
 
-        # 2. Actieve speelronde-nummer bepalen en ook de vorige + volgende speelronde ophalen
-        # zodat zowel "Uitslagen afgelopen weekend" als "Komend programma" altijd gevuld zijn
         cur_round = None
         rm = re.search(r'selected="selected"[^>]*>\s*(\d{1,2})\.\s*Speelronde', page, re.I)
         if not rm:
@@ -304,7 +311,6 @@ def fetch_eredivisie_program():
         if rm:
             cur_round = int(rm.group(1))
 
-        # Seizoensjaar bepalen (bijv. 2026 voor seizoen 2026/27)
         today = date.today()
         saison_id = today.year if today.month >= 7 else today.year - 1
 
@@ -355,23 +361,24 @@ def fetch_eredivisie_scorers():
             if not name or name.lower() in seen:
                 continue
 
-            # Zoek specifiek naar de CLUB-link (/verein/) en negeer landenvlaggen (/flaggen/)
+            # Zoek specifiek naar de cel met het clublogo (/wappen/) zodat nooit de nationaliteit wordt gepakt
             club = ""
             for c in cells[1:]:
-                for a in c.get("links", []):
-                    href = a.get("href", "")
-                    if "/verein/" in href:
-                        title = (a.get("title") or "").strip()
-                        if title:
-                            club = _normalize_club(title)
+                for img in c.get("imgs", []):
+                    src = (img.get("src") or img.get("data-src") or "").lower()
+                    if "wappen" in src:
+                        alt = (img.get("alt") or img.get("title") or "").strip()
+                        if alt:
+                            club = _normalize_club(alt)
                             break
-                        for img in c.get("imgs", []):
-                            src = (img.get("src") or "").lower()
-                            if "flaggen" not in src:
-                                alt = (img.get("alt") or img.get("title") or "").strip()
-                                if alt:
-                                    club = _normalize_club(alt)
-                                    break
+                if not club:
+                    for a in c.get("links", []):
+                        href = a.get("href", "")
+                        if "/verein/" in href:
+                            title = (a.get("title") or "").strip()
+                            if title:
+                                club = _normalize_club(title)
+                                break
                 if club:
                     break
 

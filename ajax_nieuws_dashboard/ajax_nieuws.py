@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v2.5"
+VERSION = "v2.6"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -180,7 +180,6 @@ def _normalize_club(name):
 
 
 def _parse_tm_spieltag(url):
-    """Leest één volledige Eredivisie-speelronde op Transfermarkt (zowel uitslagen als komende duels)."""
     matches = []
     seen = set()
     page = fetch_html(url, 15)
@@ -197,7 +196,6 @@ def _parse_tm_spieltag(url):
         texts = [_tm_cell_text(c) for c in cells if _tm_cell_text(c)]
         joined = " | ".join(texts)
 
-        # Datumkop herkennen (bijv. "vr 04.12.2026" of "06-12-2026" of "za 12 dec 2026")
         dm_num = re.search(r'(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})', joined)
         if dm_num:
             dd, mm, yy = dm_num.groups()
@@ -216,7 +214,6 @@ def _parse_tm_spieltag(url):
                 except ValueError:
                     pass
 
-        # Zoek clubs in deze rij via /verein/-links
         clubs_in_row = []
         for c in cells:
             for a in c.get("links", []):
@@ -248,12 +245,10 @@ def _parse_tm_spieltag(url):
             score_str = ""
             time_str = ""
 
-            # Zoek cel met uitslag (bijv. "2:1") of aanvangstijd (bijv. "14:30" / "20:00")
             for c in cells:
                 ct = _tm_cell_text(c)
                 if not ct:
                     continue
-                # Uitslag heeft vorm "0:0" t/m "12:12" en staat niet op kwartier-tijden (12:15, 14:30, 16:30, 16:45, 18:45, 20:00, 21:00)
                 if re.fullmatch(r'\d{1,2}\s*[:\-]\s*\d{1,2}', ct):
                     a_num, b_num = [int(x) for x in re.split(r'[:\-]', ct)]
                     is_kickoff = (a_num >= 12 and b_num in (0, 15, 30, 45))
@@ -305,9 +300,9 @@ def fetch_eredivisie_program():
                 all_matches.append(m)
 
         cur_round = None
-        rm = re.search(r'selected="selected"[^>]*>\s*(\d{1,2})\.\s*Speelronde', page, re.I)
+        rm = re.search(r'selected="selected"[^>]*>\s*(\d{1,2})\.\s*(?:Speelronde|speeldag)', page, re.I)
         if not rm:
-            rm = re.search(r'value="(\d{1,2})"\s+selected', page, re.I)
+            rm = re.search(r'value="(\d{1,2})"\s+selected[^>]*>\s*\d{1,2}\.\s*(?:Speelronde|speeldag)', page, re.I)
         if rm:
             cur_round = int(rm.group(1))
 
@@ -361,7 +356,6 @@ def fetch_eredivisie_scorers():
             if not name or name.lower() in seen:
                 continue
 
-            # Zoek specifiek naar de cel met het clublogo (/wappen/) zodat nooit de nationaliteit wordt gepakt
             club = ""
             for c in cells[1:]:
                 for img in c.get("imgs", []):

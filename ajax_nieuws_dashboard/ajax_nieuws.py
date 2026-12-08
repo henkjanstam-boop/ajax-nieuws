@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v2.9"
+VERSION = "v3.0"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -200,6 +200,31 @@ def _extract_kickoff_time(text):
     return ""
 
 
+def _parse_single_date(text):
+    """Leest een enkele wedstrijddatum uit een cel en negeert speelronde-datumbereiken."""
+    if not text:
+        return ""
+    if re.search(r'\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*[-–]\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}', text):
+        return ""
+    dm_num = re.search(r'\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b', text)
+    if dm_num:
+        dd, mm, yy = dm_num.groups()
+        yy = f"20{yy}" if len(yy) == 2 else yy
+        try:
+            return date(int(yy), int(mm), int(dd)).isoformat()
+        except ValueError:
+            return ""
+    dm_txt = re.search(r'\b(\d{1,2})\s+(' + "|".join(MONTHS.keys()) + r')(?:\s+(\d{4}))?\b', text, re.I)
+    if dm_txt:
+        dd, ms, yy = dm_txt.groups()
+        yr = int(yy) if yy else date.today().year
+        try:
+            return date(yr, MONTHS[ms.lower()], int(dd)).isoformat()
+        except ValueError:
+            return ""
+    return ""
+
+
 def _parse_tm_spieltag(url):
     matches = []
     seen = set()
@@ -216,28 +241,6 @@ def _parse_tm_spieltag(url):
             continue
         texts = [_tm_cell_text(c) for c in cells if _tm_cell_text(c)]
         joined = " | ".join(texts)
-
-        dm_num = re.search(r'(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})', joined)
-        if dm_num:
-            dd, mm, yy = dm_num.groups()
-            yy = f"20{yy}" if len(yy) == 2 else yy
-            try:
-                current_date = date(int(yy), int(mm), int(dd)).isoformat()
-            except ValueError:
-                pass
-        else:
-            dm_txt = re.search(r'(\d{1,2})\s+(' + "|".join(MONTHS.keys()) + r')(?:\s+(\d{4}))?', joined, re.I)
-            if dm_txt:
-                dd, ms, yy = dm_txt.groups()
-                yr = int(yy) if yy else date.today().year
-                try:
-                    current_date = date(yr, MONTHS[ms.lower()], int(dd)).isoformat()
-                except ValueError:
-                    pass
-
-        row_time = _extract_kickoff_time(joined)
-        if row_time:
-            last_time = row_time
 
         clubs_in_row = []
         for c in cells:
@@ -265,6 +268,20 @@ def _parse_tm_spieltag(url):
                         if norm not in clubs_in_row:
                             clubs_in_row.append(norm)
 
+        # Alleen datum updaten uit rijen die daadwerkelijk een wedstrijd zijn of een dagkop zonder bereik
+        row_date = ""
+        for c in cells:
+            cand_date = _parse_single_date(_tm_cell_text(c))
+            if cand_date:
+                row_date = cand_date
+                break
+        if row_date and (len(clubs_in_row) >= 2 or len(texts) <= 2):
+            current_date = row_date
+
+        row_time = _extract_kickoff_time(joined)
+        if row_time and len(clubs_in_row) >= 2:
+            last_time = row_time
+
         if len(clubs_in_row) >= 2 and clubs_in_row[0] != clubs_in_row[1]:
             home, away = clubs_in_row[0], clubs_in_row[1]
             score_str = ""
@@ -291,7 +308,7 @@ def _parse_tm_spieltag(url):
                 time_str = last_time
 
             use_date = current_date or date.today().isoformat()
-            key = (use_date, home.lower(), away.lower())
+            key = (home.lower(), away.lower())
             if key in seen:
                 continue
             seen.add(key)
@@ -316,13 +333,81 @@ def _parse_tm_spieltag(url):
     return matches, page
 
 
-def _enrich_kickoff_times(matches):
-    missing = [m for m in matches if not m.get("score") and not m.get("time")]
-    if not missing:
+def _parse_ajax_official_matches():
+    """Leest officiële Ajax-wedstrijden (datum + exacte aanvangstijd) van ajax.nl/wedstrijden."""
+    out = []
+    try:
+        page = fetch_html(AJAX_MATCHES, 15)
+        text = clean(page)
+        if "Uitslagen" in text:
+            text = text.split("Uitslagen", 1)[0]
+        comps = [
+            "VriendenLoterij Eredivisie", "Eredivisie", "UEFA Conference League",
+            "UEFA Europa League", "UEFA Champions League", "KNVB Beker", "Vriendschappelijk"
+        ]
+        comp_re = "(?:" + "|".join(re.escape(c) for c in comps) + ")"
+        months = "|".join(k for k in MONTHS if len(k) > 3)
+        pat = re.compile(
+            rf'({comp_re})\s+(?:ma|di|wo|do|vr|za|zo)\.\s+(\d{{1,2}})\s+({months})\s+(\d{{4}})\s+'
+            rf'(\d{{2}}:\d{{2}}|n\.t\.b\.)\s+(.{{2,60}}?)\s+-\s+(.{{2,60}}?)(?=\s+(?:Image:|Toon meer|Komende wedstrijden|{comp_re}|Uitslagen|$))',
+            re.I
+        )
+        today = date.today()
+        seen = set()
+        for m in pat.finditer(text):
+            comp, ds, ms, ys, tm, home, away = m.groups()
+            d = date(int(ys), MONTHS[ms.lower()], int(ds))
+            if d < today:
+                continue
+            home = _normalize_club(re.sub(r'\s*(?:Image:|Toon meer|Komende wedstrijden).*$', '', home, flags=re.I).strip())
+            away = _normalize_club(re.sub(r'\s*(?:Image:|Toon meer|Komende wedstrijden).*$', '', away, flags=re.I).strip())
+            if "Ajax" not in home and "Ajax" not in away:
+                continue
+            key = (d.isoformat(), home, away)
+            if key in seen:
+                continue
+            seen.add(key)
+            tm_clean = "" if tm.lower().startswith("n.") else tm
+            out.append({
+                "date": d.isoformat(),
+                "time": tm_clean,
+                "kickoff": tm_clean,
+                "home": home,
+                "away": away,
+                "score": "",
+                "competition": comp,
+                "state": "upcoming",
+                "status": "Binnenkort"
+            })
+        out.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
+    except Exception:
+        pass
+    return out
+
+
+def _enrich_schedule_details(matches):
+    """Synchroniseert exacte datums en aanvangstijden met ajax.nl, eredivisie.nl en nos.nl."""
+    if not matches:
         return matches
 
-    time_map = {}
+    # 1. Exacte Ajax-tijd en -datum overnemen uit de officiële Ajax-wedstrijdenparser
+    ajax_official = _parse_ajax_official_matches()
+    ajax_lookup = {
+        (a["home"].lower(), a["away"].lower()): a
+        for a in ajax_official
+        if "eredivisie" in a["competition"].lower()
+    }
+    for m in matches:
+        hit = ajax_lookup.get((m["home"].lower(), m["away"].lower()))
+        if hit:
+            if hit.get("date"):
+                m["date"] = hit["date"]
+            if hit.get("time"):
+                m["time"] = hit["time"]
+                m["kickoff"] = hit["time"]
 
+    # 2. Controleer datums en aanvangstijden op eredivisie.nl en nos.nl
+    month_alt = "|".join(MONTHS.keys())
     for url in (
         "https://eredivisie.nl/competitie/programma-uitslagen/",
         "https://nos.nl/voetbal/eredivisie/programma-en-uitslagen"
@@ -330,47 +415,37 @@ def _enrich_kickoff_times(matches):
         try:
             page = fetch_html(url, 12)
             text = clean(page)
-            for m in missing:
+            for m in matches:
                 h = m["home"]
                 a = m["away"]
                 h_variants = [h, h.replace(" Rotterdam", ""), h.replace("N.E.C. Nijmegen", "NEC"), h.replace("sc ", "")]
                 a_variants = [a, a.replace(" Rotterdam", ""), a.replace("N.E.C. Nijmegen", "NEC"), a.replace("sc ", "")]
                 h_alt = "|".join(re.escape(x) for x in set(h_variants) if x)
                 a_alt = "|".join(re.escape(x) for x in set(a_variants) if x)
+
                 pat = re.compile(
+                    rf'(?:(\d{{1,2}})\s+({month_alt})(?:\s+(\d{{4}}))?.{{0,45}}?)?'
                     rf'(?:({h_alt})\s+(?:(\d{{2}}:\d{{2}})\s+)?({a_alt})|(\d{{2}}:\d{{2}})\s+({h_alt})\s*[-–]\s*({a_alt}))',
                     re.I
                 )
                 hit = pat.search(text)
                 if hit:
-                    tm = hit.group(2) or hit.group(4) or ""
-                    if tm:
-                        time_map[(h.lower(), a.lower())] = tm
-            if len(time_map) >= len(missing):
-                break
+                    ds, ms, ys, _, tm1, _, tm2, _, _ = hit.groups()
+                    if ds and ms:
+                        yr = int(ys) if ys else int(m["date"][:4])
+                        try:
+                            m["date"] = date(yr, MONTHS[ms.lower()], int(ds)).isoformat()
+                        except ValueError:
+                            pass
+                    tm = tm1 or tm2 or ""
+                    if tm and not m.get("score") and "ajax" not in h.lower() and "ajax" not in a.lower():
+                        m["time"] = tm
+                        m["kickoff"] = tm
+                    elif tm and not m.get("time"):
+                        m["time"] = tm
+                        m["kickoff"] = tm
         except Exception:
             continue
-
-    if any(("ajax" in m["home"].lower() or "ajax" in m["away"].lower()) and (m["home"].lower(), m["away"].lower()) not in time_map for m in missing):
-        try:
-            page = fetch_html("https://www.ajax.nl/wedstrijden", 12)
-            text = clean(page)
-            for m in missing:
-                if "ajax" in m["home"].lower() or "ajax" in m["away"].lower():
-                    opp = m["away"] if "ajax" in m["home"].lower() else m["home"]
-                    opp_short = opp.replace("SC ", "").replace("FC ", "")
-                    hit = re.search(rf'(\d{{2}}:\d{{2}})\s+[^\d]{{0,40}}{re.escape(opp_short)}', text, re.I)
-                    if hit:
-                        time_map[(m["home"].lower(), m["away"].lower())] = hit.group(1)
-        except Exception:
-            pass
-
-    for m in matches:
-        if not m.get("time"):
-            tm = time_map.get((m["home"].lower(), m["away"].lower()), "")
-            if tm:
-                m["time"] = tm
-                m["kickoff"] = tm
 
     return matches
 
@@ -384,7 +459,7 @@ def fetch_eredivisie_program():
             "https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1"
         )
         for m in current_matches:
-            k = (m["home"].lower(), m["away"].lower(), m["date"])
+            k = (m["home"].lower(), m["away"].lower())
             if k not in seen:
                 seen.add(k)
                 all_matches.append(m)
@@ -414,7 +489,7 @@ def fetch_eredivisie_program():
                 rnd_url = f"https://www.transfermarkt.nl/eredivisie/spieltag/wettbewerb/NL1/plus/?saison_id={saison_id}&spieltag={rnd}"
                 rnd_matches, _ = _parse_tm_spieltag(rnd_url)
                 for m in rnd_matches:
-                    k = (m["home"].lower(), m["away"].lower(), m["date"])
+                    k = (m["home"].lower(), m["away"].lower())
                     if k not in seen:
                         seen.add(k)
                         all_matches.append(m)
@@ -423,7 +498,7 @@ def fetch_eredivisie_program():
     except Exception:
         pass
 
-    all_matches = _enrich_kickoff_times(all_matches)
+    all_matches = _enrich_schedule_details(all_matches)
     all_matches.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
     return all_matches
 
@@ -507,54 +582,7 @@ AJAX_MATCHES = "https://www.ajax.nl/wedstrijden"
 
 
 def fetch_matches():
-    out = []
-    try:
-        page = fetch_html(AJAX_MATCHES, 15)
-        text = clean(page)
-        if "Uitslagen" in text:
-            text = text.split("Uitslagen", 1)[0]
-        comps = [
-            "VriendenLoterij Eredivisie", "Eredivisie", "UEFA Conference League",
-            "UEFA Europa League", "UEFA Champions League", "KNVB Beker", "Vriendschappelijk"
-        ]
-        comp_re = "(?:" + "|".join(re.escape(c) for c in comps) + ")"
-        months = "|".join(k for k in MONTHS if len(k) > 3)
-        pat = re.compile(
-            rf'({comp_re})\s+(?:ma|di|wo|do|vr|za|zo)\.\s+(\d{{1,2}})\s+({months})\s+(\d{{4}})\s+'
-            rf'(\d{{2}}:\d{{2}}|n\.t\.b\.)\s+(.{{2,60}}?)\s+-\s+(.{{2,60}}?)(?=\s+(?:Image:|Toon meer|Komende wedstrijden|{comp_re}|Uitslagen|$))',
-            re.I
-        )
-        today = date.today()
-        seen = set()
-        for m in pat.finditer(text):
-            comp, ds, ms, ys, tm, home, away = m.groups()
-            d = date(int(ys), MONTHS[ms.lower()], int(ds))
-            if d < today:
-                continue
-            home = re.sub(r'\s*(?:Image:|Toon meer|Komende wedstrijden).*$', '', home, flags=re.I).strip()
-            away = re.sub(r'\s*(?:Image:|Toon meer|Komende wedstrijden).*$', '', away, flags=re.I).strip()
-            if "Ajax" not in home and "Ajax" not in away:
-                continue
-            key = (d.isoformat(), home, away)
-            if key in seen:
-                continue
-            seen.add(key)
-            tm_clean = "" if tm.lower().startswith("n.") else tm
-            out.append({
-                "date": d.isoformat(),
-                "time": tm_clean,
-                "kickoff": tm_clean,
-                "home": home,
-                "away": away,
-                "score": "",
-                "competition": comp,
-                "state": "upcoming",
-                "status": "Binnenkort"
-            })
-        out.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
-    except Exception:
-        pass
-
+    out = _parse_ajax_official_matches()
     if not out:
         today_iso = date.today().isoformat()
         prog = fetch_eredivisie_program()
@@ -563,7 +591,6 @@ def fetch_matches():
             if ("ajax" in m["home"].lower() or "ajax" in m["away"].lower())
             and not m.get("score") and m["date"] >= today_iso
         ]
-
     return out[:12]
 
 

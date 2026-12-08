@@ -6,6 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, timedelta
 
+VERSION = "v2.1"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -248,7 +249,6 @@ def fetch_conference_stand():
     except Exception:
         pass
 
-    # Fallback League Phase (36 clubs) als SportScore cloud-IP's blokkeert
     fallback_clubs = [
         ("Chelsea", 5, 5, 0, 0, 18, 4, "WWWWW"),
         ("Fiorentina", 5, 4, 1, 0, 14, 5, "WWDWW"),
@@ -608,32 +608,34 @@ class H(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(BASE, "index.html"), "text/html; charset=utf-8")
             if p == "/ajax-logo.png":
                 return self.send_file(os.path.join(BASE, "ajax-logo.png"), "image/png")
+            if p == "/api/version":
+                return self.send_json({"version": VERSION})
             if p == "/api/squad":
                 players = fetch_squad()
                 team_games = max((x.get("games", 0) for x in players), default=0)
-                return self.send_json({"players": players, "team_games": team_games})
+                return self.send_json({"version": VERSION, "players": players, "team_games": team_games})
             if p == "/api/injuries":
-                return self.send_json({"injuries": fetch_ajax_injuries()})
+                return self.send_json({"version": VERSION, "injuries": fetch_ajax_injuries()})
             if p in ("/api/stand", "/api/standings"):
                 stand = fetch_stand()
-                return self.send_json({"stand": stand, "standings": stand})
+                return self.send_json({"version": VERSION, "stand": stand, "standings": stand})
             if p == "/api/conference-stand":
                 stand = fetch_conference_stand()
-                return self.send_json({"stand": stand, "source": "SportScore"})
+                return self.send_json({"version": VERSION, "stand": stand, "source": "SportScore"})
             if p == "/api/matches":
                 matches = fetch_matches()
-                return self.send_json({"matches": matches})
+                return self.send_json({"version": VERSION, "matches": matches})
             if p == "/api/news":
                 items = fetch_news()
                 if not items:
-                    return self.send_json({"items": [], "error": "Geen getimede berichten gevonden."}, 502)
-                return self.send_json({"items": items, "featured": featured_voetbalprimeur(items)})
+                    return self.send_json({"version": VERSION, "items": [], "error": "Geen getimede berichten gevonden."}, 502)
+                return self.send_json({"version": VERSION, "items": items, "featured": featured_voetbalprimeur(items)})
             if p == "/api/refresh":
-                return self.send_json({"ok": True})
+                return self.send_json({"version": VERSION, "ok": True})
             self.send_response(404)
             self.end_headers()
         except Exception as e:
-            self.send_json({"error": str(e)}, 500)
+            self.send_json({"version": VERSION, "error": str(e)}, 500)
 
     def log_message(self, *args):
         pass
@@ -642,5 +644,5 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8765"))
     host = "0.0.0.0"
-    print(f"Ajax Nieuws draait op poort {port}")
+    print(f"Ajax Nieuws {VERSION} draait op poort {port}")
     ThreadingHTTPServer((host, port), H).serve_forever()

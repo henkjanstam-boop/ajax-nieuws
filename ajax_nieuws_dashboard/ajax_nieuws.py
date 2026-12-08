@@ -6,7 +6,7 @@ import json, re, html as htmlmod, os, time
 from html.parser import HTMLParser
 from datetime import date, datetime
 
-VERSION = "v2.6"
+VERSION = "v2.7"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 
@@ -243,25 +243,29 @@ def _parse_tm_spieltag(url):
         if len(clubs_in_row) >= 2 and clubs_in_row[0] != clubs_in_row[1]:
             home, away = clubs_in_row[0], clubs_in_row[1]
             score_str = ""
+            home_score = None
+            away_score = None
             time_str = ""
 
             for c in cells:
-                ct = _tm_cell_text(c)
+                ct = re.sub(r'\s*uur\s*$', '', _tm_cell_text(c), flags=re.I).strip()
                 if not ct:
                     continue
-                if re.fullmatch(r'\d{1,2}\s*[:\-]\s*\d{1,2}', ct):
-                    a_num, b_num = [int(x) for x in re.split(r'[:\-]', ct)]
+                if re.fullmatch(r'\d{1,2}\s*[:.\-]\s*\d{1,2}', ct):
+                    a_num, b_num = [int(x) for x in re.split(r'[:.\-]', ct)]
                     is_kickoff = (a_num >= 12 and b_num in (0, 15, 30, 45))
                     if is_kickoff:
                         time_str = f"{a_num:02d}:{b_num:02d}"
                         last_time = time_str
                     elif a_num <= 12 and b_num <= 12:
                         score_str = f"{a_num} - {b_num}"
+                        home_score = a_num
+                        away_score = b_num
 
             if not score_str and not time_str:
-                tm_m = re.search(r'\b(1[2-9]|2[0-3]):(00|15|30|45)\b', joined)
+                tm_m = re.search(r'\b(1[2-9]|2[0-3])[:.](00|15|30|45)\b', joined)
                 if tm_m:
-                    time_str = tm_m.group(0)
+                    time_str = f"{tm_m.group(1)}:{tm_m.group(2)}"
                     last_time = time_str
                 elif last_time:
                     time_str = last_time
@@ -278,6 +282,9 @@ def _parse_tm_spieltag(url):
                 "home": home,
                 "away": away,
                 "score": score_str,
+                "uitslag": score_str,
+                "home_score": home_score,
+                "away_score": away_score,
                 "competition": "Eredivisie",
                 "status": "Eindstand" if score_str else "Binnenkort"
             })
@@ -299,19 +306,24 @@ def fetch_eredivisie_program():
                 seen.add(k)
                 all_matches.append(m)
 
+        # Vind het actieve speelronde-nummer uit de <select name="spieltag"> dropdown
         cur_round = None
-        rm = re.search(r'selected="selected"[^>]*>\s*(\d{1,2})\.\s*(?:Speelronde|speeldag)', page, re.I)
-        if not rm:
-            rm = re.search(r'value="(\d{1,2})"\s+selected[^>]*>\s*\d{1,2}\.\s*(?:Speelronde|speeldag)', page, re.I)
-        if rm:
-            cur_round = int(rm.group(1))
+        sel_block = re.search(r'<select[^>]+name=["\']spieltag["\'][^>]*>(.*?)</select>', page, re.I | re.S)
+        if sel_block:
+            opt = re.search(r'<option[^>]+value=["\'](\d{1,2})["\'][^>]*selected', sel_block.group(1), re.I)
+            if not opt:
+                opt = re.search(r'<option[^>]+selected[^>]*value=["\'](\d{1,2})["\']', sel_block.group(1), re.I)
+            if opt:
+                cur_round = int(opt.group(1))
 
         today = date.today()
         saison_id = today.year if today.month >= 7 else today.year - 1
 
+        # Haal de volgende speelronde(s) op voor komend programma (en vorige alleen als er nog geen uitslagen zijn)
+        has_results = any(m.get("score") for m in all_matches)
         extra_rounds = []
         if cur_round:
-            if cur_round > 1:
+            if not has_results and cur_round > 1:
                 extra_rounds.append(cur_round - 1)
             if cur_round < 34:
                 extra_rounds.append(cur_round + 1)
@@ -456,8 +468,13 @@ def fetch_matches():
         pass
 
     if not out:
+        today_iso = date.today().isoformat()
         prog = fetch_eredivisie_program()
-        out = [m for m in prog if "ajax" in m["home"].lower() or "ajax" in m["away"].lower()]
+        out = [
+            m for m in prog
+            if ("ajax" in m["home"].lower() or "ajax" in m["away"].lower())
+            and not m.get("score") and m["date"] >= today_iso
+        ]
 
     return out[:12]
 
@@ -861,14 +878,16 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"version": VERSION, "stand": stand, "standings": stand})
             if p == "/api/eredivisie-program":
                 prog = fetch_eredivisie_program()
+                today_iso = date.today().isoformat()
                 results = [m for m in prog if m.get("score")]
-                upcoming = [m for m in prog if not m.get("score")]
+                upcoming = [m for m in prog if not m.get("score") and m["date"] >= today_iso]
                 return self.send_json({
                     "version": VERSION,
-                    "program": prog,
-                    "matches": prog,
+                    "program": upcoming,
+                    "matches": upcoming,
                     "upcoming": upcoming,
-                    "results": results
+                    "results": results,
+                    "uitslagen": results
                 })
             if p == "/api/eredivisie-scorers":
                 scorers = fetch_eredivisie_scorers()

@@ -3,16 +3,39 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, urljoin
 from urllib.request import Request, urlopen
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import json, re, html as htmlmod, os, time
+import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.7"
+VERSION = "v3.8"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
+ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
 
 _CACHE = {}
 CACHE_TTL = 300
+_ARTICLES_LOCK = threading.Lock()
+_ARTICLES_STORE = []
+
+
+def _load_articles_disk():
+    global _ARTICLES_STORE
+    try:
+        if os.path.exists(ARTICLES_FILE):
+            with open(ARTICLES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    _ARTICLES_STORE = data
+    except Exception:
+        pass
+
+
+def _save_articles_disk():
+    try:
+        with open(ARTICLES_FILE, "w", encoding="utf-8") as f:
+            json.dump(_ARTICLES_STORE[:35], f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 
 def _cached(key, fn, ttl=CACHE_TTL):
@@ -115,6 +138,174 @@ def fetch_news():
         if len(items) >= 100:
             break
     return items
+
+
+# ═══════════════════════════════════════════════════════
+# AI NIEUWSREDACTIE (BUNDELEN & SAMENVATTEN MET GEMINI)
+# ═══════════════════════════════════════════════════════
+_STOPWORDS = {
+    "ajax", "amsterdam", "voor", "naar", "over", "met", "van", "het", "een",
+    "zijn", "wordt", "heeft", "niet", "maar", "door", "weer", "ook", "nog",
+    "bij", "uit", "aan", "dat", "die", "deze", "gaat", "gaan", "wil", "willen",
+    "zegt", "aldus", "tegen", "onder", "tussen", "zonder", "eredivisie"
+}
+
+
+def _title_tokens(title):
+    words = re.findall(r"[a-z0-9ëïöüéèáàóòúù]{4,}", (title or "").lower())
+    return {w for w in words if w not in _STOPWORDS}
+
+
+def _cluster_news_items(items, max_clusters=12):
+    clusters = []
+    for item in items[:45]:
+        toks = _title_tokens(item["title"])
+        if not toks:
+            continue
+        placed = False
+        for cl in clusters:
+            overlap = len(toks & cl["tokens"])
+            min_len = max(1, min(len(toks), len(cl["tokens"])))
+            if overlap >= 2 and (overlap / min_len) >= 0.4:
+                cl["items"].append(item)
+                cl["tokens"] |= toks
+                placed = True
+                break
+        if not placed and len(clusters) < max_clusters:
+            clusters.append({
+                "tokens": set(toks),
+                "items": [item]
+            })
+    return clusters
+
+
+def _extract_article_body(url):
+    try:
+        page = fetch_html(url, timeout=6)
+        m_ext = re.search(r'href=["\'](https?://(?!.*headliner\.nl)[^"\']+)["\'][^>]*>(?:[^<]*(?:lees|artikel|bron|verder|origineel))', page, re.I)
+        if m_ext:
+            ext_url = htmlmod.unescape(m_ext.group(1))
+            page = fetch_html(ext_url, timeout=6)
+            url = ext_url
+        paras = re.findall(r'<p\b[^>]*>(.*?)</p>', page, re.I | re.S)
+        cleaned = [clean(p) for p in paras if len(clean(p)) > 55]
+        text = "\n".join(cleaned[:10])
+        return text[:3200], url
+    except Exception:
+        return "", url
+
+
+def _call_gemini_editorial(cluster_items):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    source_blocks = []
+    sources_meta = []
+    for idx, it in enumerate(cluster_items[:4], 1):
+        body, resolved_url = _extract_article_body(it["url"])
+        sources_meta.append({
+            "name": it["source"],
+            "title": it["title"],
+            "url": resolved_url,
+            "time": it["time"]
+        })
+        snippet = body if body else "(Alleen kop beschikbaar; vermoedelijk betaalmuur of videobericht.)"
+        source_blocks.append(
+            f"BRON {idx} ({it['source']} - {it['time']}):\nKop: {it['title']}\nTekst:\n{snippet}"
+        )
+
+    prompt = (
+        "Je bent eindredacteur van een Nederlandse Ajax-nieuwsapp. "
+        "Hieronder staan één of meerdere nieuwsberichten over hetzelfde Ajax-onderwerp.\n"
+        "Opdracht:\n"
+        "1. Controleer en vergelijk de feiten uit de bronnen. Neem geen onbevestigde verzinsels op.\n"
+        "2. Voeg de informatie samen tot één helder, vlot geschreven Nederlands nieuwsartikel in eigen woorden (geen letterlijke kopie).\n"
+        "3. Geef UITSLUITEND geldig JSON terug met exact deze velden:\n"
+        '{"headline": "Pakkende duidelijke kop (max 95 tekens)", '
+        '"summary": "Korte samenvatting in 1 tot 2 zinnen.", '
+        '"body": "Het volledige nieuwsbericht in 2 tot 3 overzichtelijke alinea\'s gescheiden door \\n\\n.", '
+        '"category": "nieuws|transfer|wedstrijd|jong|jeugd|vrouwen"}\n\n'
+        + "\n\n---\n\n".join(source_blocks)
+    )
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.35,
+            "responseMimeType": "application/json"
+        }
+    }
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    req = Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        with urlopen(req, timeout=22) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        txt = raw["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(txt)
+        if not parsed.get("headline") or not parsed.get("body"):
+            return None
+        return {
+            "headline": clean(parsed["headline"]),
+            "summary": clean(parsed.get("summary", "")),
+            "body": parsed["body"].strip(),
+            "category": parsed.get("category") or cluster_items[0].get("category", "nieuws"),
+            "time": cluster_items[0]["time"],
+            "sources": sources_meta,
+            "source_count": len(sources_meta)
+        }
+    except Exception:
+        return None
+
+
+def refresh_ai_articles():
+    if not os.environ.get("GEMINI_API_KEY"):
+        return
+    try:
+        items = _cached("news_items", fetch_news, ttl=120)
+        if not items:
+            return
+        clusters = _cluster_news_items(items, max_clusters=12)
+        with _ARTICLES_LOCK:
+            existing_ids = {a["id"]: a for a in _ARTICLES_STORE}
+
+        updated_list = []
+        for cl in clusters:
+            sig_base = "|".join(sorted(x["title"].lower()[:60] for x in cl["items"]))
+            cid = hashlib.sha1(sig_base.encode("utf-8")).hexdigest()[:12]
+            if cid in existing_ids:
+                updated_list.append(existing_ids[cid])
+                continue
+            art = _call_gemini_editorial(cl["items"])
+            if art:
+                art["id"] = cid
+                art["created_at"] = _now_nl().strftime("%H:%M")
+                updated_list.append(art)
+                time.sleep(0.8)
+
+        if updated_list:
+            with _ARTICLES_LOCK:
+                seen_ids = {a["id"] for a in updated_list}
+                for old in _ARTICLES_STORE:
+                    if old["id"] not in seen_ids and len(updated_list) < 30:
+                        updated_list.append(old)
+                _ARTICLES_STORE[:] = updated_list[:30]
+                _save_articles_disk()
+    except Exception:
+        pass
+
+
+def _ai_background_loop():
+    time.sleep(4)
+    while True:
+        refresh_ai_articles()
+        time.sleep(20 * 60)
 
 
 def original_voetbalprimeur_url(headliner_url):
@@ -455,7 +646,6 @@ def _parse_ajax_html(page):
 
 
 def _detect_tt_live_marker(line):
-    """Herken live-indicatoren op NOS Teletekst (bijv. 34', rust, 1e h, 2e h, verl.)."""
     m_min = re.search(r'\b(\d{1,3}(?:\+\d{1,2})?)\s*[\'’]', line)
     if m_min:
         return f"{m_min.group(1)}'"
@@ -468,7 +658,6 @@ def _detect_tt_live_marker(line):
 
 
 def _parse_nos_teletekst(raw_jsons):
-    """Leest Nederlandse Eredivisie-programma's, live tussenstanden & uitslagen uit NOS Teletekst 818/819."""
     lookup = {}
     tt_aliases = [
         ("go ahead eagles", "Go Ahead Eagles"),
@@ -557,7 +746,6 @@ def _parse_nos_teletekst(raw_jsons):
 
 
 def _is_within_live_window(match_date, kickoff_time, now_nl):
-    """Controleert of een duel met score op basis van de Nederlandse aftraptijd nog bezig is (0 t/m 135 min)."""
     if not match_date or not kickoff_time:
         return False
     try:
@@ -1237,6 +1425,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(BASE, "service-worker.js"), "application/javascript; charset=utf-8")
             if p == "/api/version":
                 return self.send_json({"version": VERSION})
+            if p == "/api/articles":
+                with _ARTICLES_LOCK:
+                    arts = list(_ARTICLES_STORE)
+                return self.send_json({
+                    "version": VERSION,
+                    "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+                    "articles": arts
+                })
             if p == "/api/squad":
                 players = fetch_squad()
                 team_games = max((x.get("games", 0) for x in players), default=0)
@@ -1285,6 +1481,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"version": VERSION, "items": items, "featured": featured})
             if p == "/api/refresh":
                 _CACHE.clear()
+                threading.Thread(target=refresh_ai_articles, daemon=True).start()
                 return self.send_json({"version": VERSION, "ok": True})
             self.send_response(404)
             self.end_headers()
@@ -1296,6 +1493,8 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    _load_articles_disk()
+    threading.Thread(target=_ai_background_loop, daemon=True).start()
     port = int(os.environ.get("PORT", "8765"))
     host = "0.0.0.0"
     print(f"Ajax Nieuws {VERSION} draait op poort {port}")

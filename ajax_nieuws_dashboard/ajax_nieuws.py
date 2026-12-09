@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.8"
+VERSION = "v3.9"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -16,6 +16,8 @@ _CACHE = {}
 CACHE_TTL = 300
 _ARTICLES_LOCK = threading.Lock()
 _ARTICLES_STORE = []
+_LAST_AI_ERROR = ""
+_AI_RUNNING = False
 
 
 def _load_articles_disk():
@@ -78,7 +80,6 @@ def _fetch_many(urls, timeout=6):
 
 
 def _now_nl():
-    """Geeft de huidige datum en tijd in Nederland (CET/CEST) terug."""
     dt_utc = datetime.now(timezone.utc)
     y = dt_utc.year
     dst_start = datetime(y, 3, 31 - ((datetime(y, 3, 31).weekday() + 1) % 7), 1, 0, tzinfo=timezone.utc)
@@ -156,7 +157,7 @@ def _title_tokens(title):
     return {w for w in words if w not in _STOPWORDS}
 
 
-def _cluster_news_items(items, max_clusters=12):
+def _cluster_news_items(items, max_clusters=10):
     clusters = []
     for item in items[:45]:
         toks = _title_tokens(item["title"])
@@ -196,8 +197,10 @@ def _extract_article_body(url):
 
 
 def _call_gemini_editorial(cluster_items):
+    global _LAST_AI_ERROR
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
+        _LAST_AI_ERROR = "GEMINI_API_KEY ontbreekt"
         return None
 
     source_blocks = []
@@ -237,44 +240,59 @@ def _call_gemini_editorial(cluster_items):
         }
     }
 
-    endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-    req = Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key
-        },
-        method="POST"
-    )
-    try:
-        with urlopen(req, timeout=22) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        txt = raw["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(txt)
-        if not parsed.get("headline") or not parsed.get("body"):
-            return None
-        return {
-            "headline": clean(parsed["headline"]),
-            "summary": clean(parsed.get("summary", "")),
-            "body": parsed["body"].strip(),
-            "category": parsed.get("category") or cluster_items[0].get("category", "nieuws"),
-            "time": cluster_items[0]["time"],
-            "sources": sources_meta,
-            "source_count": len(sources_meta)
-        }
-    except Exception:
-        return None
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    for model in models:
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        req = Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key
+            },
+            method="POST"
+        )
+        try:
+            with urlopen(req, timeout=22) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            txt = raw["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(txt)
+            if not parsed.get("headline") or not parsed.get("body"):
+                _LAST_AI_ERROR = "Leeg JSON-antwoord van Gemini"
+                continue
+            _LAST_AI_ERROR = ""
+            return {
+                "headline": clean(parsed["headline"]),
+                "summary": clean(parsed.get("summary", "")),
+                "body": parsed["body"].strip(),
+                "category": parsed.get("category") or cluster_items[0].get("category", "nieuws"),
+                "time": cluster_items[0]["time"],
+                "sources": sources_meta,
+                "source_count": len(sources_meta)
+            }
+        except Exception as e:
+            detail = ""
+            if hasattr(e, "read"):
+                try:
+                    detail = e.read().decode("utf-8", "ignore")
+                except Exception:
+                    pass
+            _LAST_AI_ERROR = f"[{model}] {e} {detail}".strip()[:450]
+            continue
+    return None
 
 
 def refresh_ai_articles():
-    if not os.environ.get("GEMINI_API_KEY"):
+    global _AI_RUNNING, _LAST_AI_ERROR
+    if _AI_RUNNING or not os.environ.get("GEMINI_API_KEY"):
         return
+    _AI_RUNNING = True
     try:
         items = _cached("news_items", fetch_news, ttl=120)
         if not items:
+            _LAST_AI_ERROR = "Geen bronberichten opgehaald van Headliner"
             return
-        clusters = _cluster_news_items(items, max_clusters=12)
+        clusters = _cluster_news_items(items, max_clusters=10)
         with _ARTICLES_LOCK:
             existing_ids = {a["id"]: a for a in _ARTICLES_STORE}
 
@@ -290,7 +308,9 @@ def refresh_ai_articles():
                 art["id"] = cid
                 art["created_at"] = _now_nl().strftime("%H:%M")
                 updated_list.append(art)
-                time.sleep(0.8)
+                time.sleep(0.6)
+            elif _LAST_AI_ERROR and not updated_list:
+                break
 
         if updated_list:
             with _ARTICLES_LOCK:
@@ -300,12 +320,14 @@ def refresh_ai_articles():
                         updated_list.append(old)
                 _ARTICLES_STORE[:] = updated_list[:30]
                 _save_articles_disk()
-    except Exception:
-        pass
+    except Exception as e:
+        _LAST_AI_ERROR = str(e)[:400]
+    finally:
+        _AI_RUNNING = False
 
 
 def _ai_background_loop():
-    time.sleep(4)
+    time.sleep(2)
     while True:
         refresh_ai_articles()
         time.sleep(20 * 60)
@@ -1434,6 +1456,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({
                     "version": VERSION,
                     "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+                    "running": _AI_RUNNING,
+                    "last_error": _LAST_AI_ERROR,
                     "articles": arts
                 })
             if p == "/api/squad":

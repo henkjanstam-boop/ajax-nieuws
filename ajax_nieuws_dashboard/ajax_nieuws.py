@@ -240,7 +240,7 @@ def _call_gemini_editorial(cluster_items):
         }
     }
 
-    models = ["gemini-3.8-flash", "gemini-3-flash-preview"]
+    models = ["gemini-3.8-flash", "gemini-3-flash-lite"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(
@@ -308,7 +308,7 @@ def refresh_ai_articles():
                 art["id"] = cid
                 art["created_at"] = _now_nl().strftime("%H:%M")
                 updated_list.append(art)
-                time.sleep(0.6)
+                time.sleep(4.0)
             elif _LAST_AI_ERROR and not updated_list:
                 break
 

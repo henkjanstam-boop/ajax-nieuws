@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.9"
+VERSION = "v3.10"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -35,7 +35,7 @@ def _load_articles_disk():
 def _save_articles_disk():
     try:
         with open(ARTICLES_FILE, "w", encoding="utf-8") as f:
-            json.dump(_ARTICLES_STORE[:35], f, ensure_ascii=False, indent=2)
+            json.dump(_ARTICLES_STORE[:40], f, ensure_ascii=False, indent=2)
     except Exception:
         pass
 
@@ -157,9 +157,9 @@ def _title_tokens(title):
     return {w for w in words if w not in _STOPWORDS}
 
 
-def _cluster_news_items(items, max_clusters=10):
+def _cluster_news_items(items, max_clusters=16):
     clusters = []
-    for item in items[:45]:
+    for item in items[:60]:
         toks = _title_tokens(item["title"])
         if not toks:
             continue
@@ -240,12 +240,7 @@ def _call_gemini_editorial(cluster_items):
         }
     }
 
-   models = [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-    ]
+    models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(
@@ -297,7 +292,7 @@ def refresh_ai_articles():
         if not items:
             _LAST_AI_ERROR = "Geen bronberichten opgehaald van Headliner"
             return
-        clusters = _cluster_news_items(items, max_clusters=10)
+        clusters = _cluster_news_items(items, max_clusters=16)
         with _ARTICLES_LOCK:
             existing_ids = {a["id"]: a for a in _ARTICLES_STORE}
 
@@ -321,9 +316,9 @@ def refresh_ai_articles():
             with _ARTICLES_LOCK:
                 seen_ids = {a["id"] for a in updated_list}
                 for old in _ARTICLES_STORE:
-                    if old["id"] not in seen_ids and len(updated_list) < 30:
+                    if old["id"] not in seen_ids and len(updated_list) < 35:
                         updated_list.append(old)
-                _ARTICLES_STORE[:] = updated_list[:30]
+                _ARTICLES_STORE[:] = updated_list[:35]
                 _save_articles_disk()
     except Exception as e:
         _LAST_AI_ERROR = str(e)[:400]

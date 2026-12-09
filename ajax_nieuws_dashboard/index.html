@@ -276,7 +276,6 @@
     display: grid;
     grid-template-columns: 1fr;
     gap: 12px;
-    margin-bottom: 24px;
   }
   .ai-card {
     background: var(--surface);
@@ -374,33 +373,6 @@
   }
   .filter-chip:hover { color: var(--text); border-color: var(--border-bright); }
   .filter-chip.active { background: var(--red); border-color: var(--red); color: white; }
-
-  /* ── NEWS LIST ── */
-  .news-list {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); overflow: hidden;
-  }
-  .news-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 13px 18px; border-bottom: 1px solid var(--border);
-    text-decoration: none; color: inherit; transition: background 0.18s;
-  }
-  .news-row:last-child { border-bottom: none; }
-  .news-row:hover { background: var(--surface-2); }
-  .nr-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
-  .nr-time {
-    font-family: 'JetBrains Mono', monospace; font-size: 11.5px; font-weight: 600;
-    color: var(--text-3); flex-shrink: 0;
-  }
-  .nr-title {
-    font-size: 14px; font-weight: 600; color: var(--text); line-height: 1.4;
-  }
-  .news-row:hover .nr-title { color: white; }
-  .nr-source {
-    font-size: 11px; font-weight: 700; color: var(--text-2);
-    background: var(--surface-3); padding: 3px 9px; border-radius: 50px;
-    white-space: nowrap; flex-shrink: 0;
-  }
 
   /* ── IN-APP ARTICLE READER MODAL ── */
   .article-modal-backdrop {
@@ -958,6 +930,7 @@
     .hero-img-wrap { height: 220px; }
     .hero-title { font-size: 18px; }
     .live-pill { display: none; }
+    .search-input { width: 100%; min-width: 0; }
     .am-scroll { padding: 18px; }
     .am-title { font-size: 19px; }
 
@@ -1033,13 +1006,13 @@
         📰 Nieuws <span class="badge-count" id="newsCountBadge">0</span>
       </button>
       <button class="nav-pill" data-tab="wedstrijden" onclick="switchTab('wedstrijden')">
-        ⚽ Stand & Programma
+        ⚽ Stand &amp; Programma
       </button>
       <button class="nav-pill" data-tab="conference" onclick="switchTab('conference')">
         🏆 Conference League
       </button>
       <button class="nav-pill" data-tab="selectie" onclick="switchTab('selectie')">
-        👥 Selectie & Stats
+        👥 Selectie &amp; Stats
       </button>
       <button class="nav-pill" data-tab="transfers" onclick="switchTab('transfers')">
         🔄 Transfergeruchten
@@ -1101,26 +1074,11 @@
               <div class="sec-accent"></div>
               <h2>AJAX REDACTIE (SAMENGEVAT)</h2>
             </div>
-            <span class="sec-sub" id="aiStatusLabel">Gebundeld & gecontroleerd door AI</span>
+            <input type="search" class="search-input" id="newsSearch" placeholder="Zoek op speler of onderwerp..." oninput="renderAiArticles(true)">
           </div>
           <div class="ai-articles-grid" id="aiArticlesList">
             <div class="skeleton" style="height:120px;border-radius:14px;"></div>
           </div>
-        </div>
-
-        <!-- LOSSE BRONBERICHTEN -->
-        <div class="sec-head">
-          <div class="sec-title">
-            <div class="sec-accent"></div>
-            <h2>ALLE NIEUWSBERICHTEN</h2>
-          </div>
-          <input type="search" class="search-input" id="newsSearch" placeholder="Zoek op speler of onderwerp..." oninput="renderNewsList()">
-        </div>
-
-        <div class="filter-bar" id="sourceFilterBar"></div>
-
-        <div class="news-list" id="newsList">
-          <div class="skeleton" style="height:360px;"></div>
         </div>
       </div>
 
@@ -1195,7 +1153,7 @@
       <div class="col-stack">
         <div>
           <div class="sec-head">
-            <div class="sec-title"><div class="sec-accent"></div><h2 id="programTitle">EREDIVISIE PROGRAMMA & LIVE</h2></div>
+            <div class="sec-title"><div class="sec-accent"></div><h2 id="programTitle">EREDIVISIE PROGRAMMA &amp; LIVE</h2></div>
             <div class="filter-bar" style="margin-bottom:0;">
               <button class="filter-chip active" id="progBtnKnv" onclick="setProgramMode('knvb')">Eredivisie (komend)</button>
               <button class="filter-chip" id="progBtnAjax" onclick="setProgramMode('ajax')">Ajax schema</button>
@@ -1237,7 +1195,7 @@
   <section class="tab-view" id="tab-selectie">
     <div class="sec-head">
       <div class="sec-title"><div class="sec-accent"></div><h2>SELECTIE AFC AJAX 2026/27</h2></div>
-      <span class="sec-sub" id="squadMeta">Live statistieken & blessures via Transfermarkt.nl</span>
+      <span class="sec-sub" id="squadMeta">Live statistieken &amp; blessures via Transfermarkt.nl</span>
     </div>
     <div id="injuriesBanner"></div>
     <div id="squadContainer"></div>
@@ -1287,7 +1245,7 @@
 </div>
 
 <footer class="footer-bar">
-  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Ajax Showtime, VoetbalPrimeur, VI, Ajax.nl, Eredivisie.nl, VoetbalScore & Transfermarkt
+  <strong>AFC AJAX NIEUWS PORTAL</strong> • Live data via Ajax Showtime, VoetbalPrimeur, VI, Ajax.nl, Eredivisie.nl, VoetbalScore &amp; Transfermarkt
 </footer>
 
 <script>
@@ -1297,7 +1255,6 @@
 let ALL_NEWS = [];
 let AI_ARTICLES = [];
 let FEATURED_NEWS = null;
-let SELECTED_SOURCE = 'ALLES';
 let STANDINGS_DATA = [];
 let AJAX_MATCHES = [];
 let KNVB_MATCHES = [];
@@ -1345,7 +1302,7 @@ async function loadAllData() {
       outgoing: rumourRes.outgoing || []
     };
 
-    document.getElementById('newsCountBadge').textContent = AI_ARTICLES.length || ALL_NEWS.length;
+    document.getElementById('newsCountBadge').textContent = AI_ARTICLES.length;
     const now = new Date();
     document.getElementById('lastUpdated').textContent =
       `LIVE ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
@@ -1359,8 +1316,6 @@ async function loadAllData() {
     renderScoreStrip();
     renderHero();
     renderAiArticles(articlesRes.ai_enabled !== false);
-    renderSourceFilters();
-    renderNewsList();
     renderNextMatchWidget();
     renderMiniStandings();
     renderMiniTransfers();
@@ -1398,6 +1353,7 @@ async function refreshLiveScoresOnly() {
     }
     if (articlesRes && articlesRes.articles && articlesRes.articles.length) {
       AI_ARTICLES = articlesRes.articles;
+      document.getElementById('newsCountBadge').textContent = AI_ARTICLES.length;
       renderAiArticles(true);
     }
   } catch (e) {}
@@ -1423,24 +1379,28 @@ function renderTicker() {
 }
 
 function renderAiArticles(aiEnabled) {
-  const section = document.getElementById('aiArticlesSection');
   const list = document.getElementById('aiArticlesList');
-  const statusLabel = document.getElementById('aiStatusLabel');
-
-  if (!aiEnabled && !AI_ARTICLES.length) {
-    section.style.display = 'none';
-    return;
-  }
-  section.style.display = 'block';
+  const q = (document.getElementById('newsSearch')?.value || '').trim().toLowerCase();
 
   if (!AI_ARTICLES.length) {
-    statusLabel.textContent = 'Redactie bundelt berichten op de achtergrond...';
-    list.innerHTML = `<div class="empty-state" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;">De AI-redactie schrijft op dit moment de eerste samengevatte Ajax-artikelen. Ververs over 30 seconden.</div>`;
+    list.innerHTML = `<div class="empty-state" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;">De AI-redactie schrijft op dit moment de samengevatte Ajax-artikelen. Ververs over 30 seconden.</div>`;
     return;
   }
 
-  statusLabel.textContent = `${AI_ARTICLES.length} samengevatte verhalen`;
-  list.innerHTML = AI_ARTICLES.map(art => {
+  const filtered = AI_ARTICLES.filter(art => {
+    if (!q) return true;
+    const sourcesTxt = (art.sources || []).map(s => s.name).join(' ').toLowerCase();
+    return (art.headline || '').toLowerCase().includes(q)
+      || (art.summary || '').toLowerCase().includes(q)
+      || sourcesTxt.includes(q);
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty-state" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;">Geen samengevatte verhalen gevonden voor "${escHtml(q)}".</div>`;
+    return;
+  }
+
+  list.innerHTML = filtered.map(art => {
     const cnt = art.source_count || (art.sources ? art.sources.length : 1);
     const sourceNames = (art.sources || []).map(s => s.name).filter(Boolean).slice(0, 3).join(', ');
     return `
@@ -1585,58 +1545,6 @@ function renderHero() {
         </div>
       </div>
     </a>`;
-}
-
-function renderSourceFilters() {
-  const bar = document.getElementById('sourceFilterBar');
-  const counts = {};
-  ALL_NEWS.forEach(a => {
-    const s = a.source || 'Overig';
-    counts[s] = (counts[s] || 0) + 1;
-  });
-  const topSources = Object.entries(counts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 7)
-    .map(([src]) => src);
-
-  const buttons = ['ALLES', ...topSources].map(src => `
-    <button class="filter-chip ${SELECTED_SOURCE === src ? 'active' : ''}" onclick="setSourceFilter('${escHtml(src)}')">
-      ${src === 'ALLES' ? 'Alle bronnen' : escHtml(src)}
-    </button>
-  `).join('');
-  bar.innerHTML = buttons;
-}
-
-function setSourceFilter(src) {
-  SELECTED_SOURCE = src;
-  renderSourceFilters();
-  renderNewsList();
-}
-
-function renderNewsList() {
-  const list = document.getElementById('newsList');
-  const q = (document.getElementById('newsSearch')?.value || '').trim().toLowerCase();
-
-  const filtered = ALL_NEWS.filter(a => {
-    const matchSource = SELECTED_SOURCE === 'ALLES' || a.source === SELECTED_SOURCE;
-    const matchQuery = !q || a.title.toLowerCase().includes(q) || (a.source || '').toLowerCase().includes(q);
-    return matchSource && matchQuery;
-  });
-
-  if (!filtered.length) {
-    list.innerHTML = `<div class="empty-state">Geen nieuwsberichten gevonden voor deze selectie.</div>`;
-    return;
-  }
-
-  list.innerHTML = filtered.map(a => `
-    <a class="news-row" href="${escHtml(a.url)}" target="_blank" rel="noopener">
-      <div class="nr-left">
-        <span class="nr-time">${escHtml(a.time)}</span>
-        <span class="nr-title">${escHtml(a.title)}</span>
-      </div>
-      <span class="nr-source">${escHtml(a.source)}</span>
-    </a>
-  `).join('');
 }
 
 function renderNextMatchWidget() {
@@ -2004,7 +1912,7 @@ function renderInjuries() {
   }
   el.innerHTML = `
     <div class="injuries-box">
-      <div class="injuries-head">🏥 BLESSURES & SCHORSINGEN (${INJURIES_DATA.length})</div>
+      <div class="injuries-head">🏥 BLESSURES &amp; SCHORSINGEN (${INJURIES_DATA.length})</div>
       <div class="injuries-grid">
         ${INJURIES_DATA.map(i => `
           <div class="injury-item">
@@ -2134,10 +2042,10 @@ function formatNlFullDay(iso) {
 function escHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str)
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // Init: volledige feed elke 5 min + live scores & AI-artikelen elke 60 sec

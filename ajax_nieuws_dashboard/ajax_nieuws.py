@@ -188,12 +188,15 @@ def _extract_og_image_from_html(page, base_url):
         r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
         r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url)?["\']',
         r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)',
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']'
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']',
+        r'"image"\s*:\s*\{\s*"@type"\s*:\s*"ImageObject"\s*,\s*"url"\s*:\s*"([^"]+)"',
+        r'"image"\s*:\s*\[\s*"([^"]+)"',
+        r'"image"\s*:\s*"(https?://[^"]+\.(?:jpg|jpeg|webp|png)[^"]*)"'
     ]
     for pat in patterns:
         m = re.search(pat, page, re.I)
         if m:
-            cand = urljoin(base_url, htmlmod.unescape(m.group(1)))
+            cand = urljoin(base_url, htmlmod.unescape(m.group(1)).replace("\\/", "/"))
             if not any(x in cand.lower() for x in ("logo", "favicon", "headliner", "placeholder")):
                 return cand
     return ""
@@ -204,22 +207,29 @@ def _extract_article_body(url):
         headliner_page = fetch_html(url, timeout=6)
         img = _extract_og_image_from_html(headliner_page, url)
         page = headliner_page
-        unescaped_hl = htmlmod.unescape(headliner_page)
+        unescaped_hl = htmlmod.unescape(headliner_page).replace("\\/", "/")
 
-        # 1. Zoek rechtstreeks naar artikel-URL's van bekende voetbal-/nieuwssites (ook in JS / meta-refresh)
+        # 1. Zoek rechtstreeks naar artikel-URL's (ook protocol-relatief //...) van Nederlandse voetbal-/nieuwssites
         m_ext = re.search(
-            r'(https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|soccernews\.nl|fcupdate\.nl|vi\.nl|espn\.nl|voetbalnieuws\.nl|footballtransfers\.com|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl)/[^"\'<>\s&]+)',
+            r'((?:https?:)?//(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|soccernews\.nl|fcupdate\.nl|vi\.nl|espn\.nl|voetbalnieuws\.nl|footballtransfers\.com|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl|gelderlander\.nl|parool\.nl)/[^"\'<>\s&]+)',
             unescaped_hl, re.I
         )
 
-        # 2. Zoek anders een meta-refresh of interne redirect-link op Headliner
+        # 2. Zoek anders een meta-refresh of relatieve redirect-link op Headliner
         if not m_ext:
-            m_meta = re.search(r'url=(["\']?)(https?://[^"\'\s>]+)\1', unescaped_hl, re.I)
+            m_meta = re.search(r'url=(["\']?)((?:https?:)?//[^"\'\s>]+|/[^"\'\s>]+)\1', unescaped_hl, re.I)
             if m_meta and "headliner.nl" not in m_meta.group(2).lower():
                 m_ext = m_meta
+        if not m_ext:
+            m_rel = re.search(r'href=["\'](/(?:goto|out|redirect|klik|link|ext)[^"\']+)["\']', unescaped_hl, re.I)
+            if m_rel:
+                m_ext = m_rel
 
         if m_ext:
-            ext_url = m_ext.group(m_ext.lastindex)
+            raw_ext = m_ext.group(m_ext.lastindex)
+            if raw_ext.startswith("//"):
+                raw_ext = "https:" + raw_ext
+            ext_url = urljoin(url, raw_ext)
             ext_page = fetch_html(ext_url, timeout=6)
             if ext_page:
                 page = ext_page
@@ -228,10 +238,12 @@ def _extract_article_body(url):
                 if ext_img:
                     img = ext_img
 
-        # 3. Fallback: zoek een artikelafbeelding (<img src="...">) als og:image ontbreekt
+        # 3. Fallback: zoek een artikelafbeelding (<img src="...">) als og:image en JSON-LD ontbreken
         if not img:
-            for m_img in re.finditer(r'<img[^>]+(?:src|data-src)=["\'](https?://[^"\']+\.(?:jpg|jpeg|webp|png)[^"\']*)["\']', page, re.I):
+            for m_img in re.finditer(r'<img[^>]+(?:src|data-src)=["\']((?:https?:)?//[^"\']+\.(?:jpg|jpeg|webp|png)[^"\']*)["\']', page, re.I):
                 cand = htmlmod.unescape(m_img.group(1))
+                if cand.startswith("//"):
+                    cand = "https:" + cand
                 low = cand.lower()
                 if not any(x in low for x in ("logo", "favicon", "headliner", "placeholder", "avatar", "icon", "sprite", "1x1", "banner")):
                     img = cand

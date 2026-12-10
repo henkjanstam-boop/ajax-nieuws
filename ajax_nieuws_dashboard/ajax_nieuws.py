@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.11"
+VERSION = "v3.12"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -157,7 +157,7 @@ def _title_tokens(title):
     return {w for w in words if w not in _STOPWORDS}
 
 
-def _cluster_news_items(items, max_clusters=16):
+def _cluster_news_items(items, max_clusters=8):
     clusters = []
     for item in items[:60]:
         toks = _title_tokens(item["title"])
@@ -198,21 +198,27 @@ def _extract_og_image_from_html(page, base_url):
 
 def _extract_article_body(url):
     try:
-        page = fetch_html(url, timeout=6)
+        headliner_page = fetch_html(url, timeout=6)
+        img = _extract_og_image_from_html(headliner_page, url)
+        page = headliner_page
         m_ext = re.search(
             r'href=["\'](https?://(?!.*headliner\.nl)[^"\']+)["\'][^>]*>(?:[^<]*(?:lees|artikel|bron|verder|origineel))',
-            page, re.I
+            headliner_page, re.I
         )
         if not m_ext:
             m_ext = re.search(
                 r'href=["\'](https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|vi\.nl|espn\.nl|nu\.nl|nos\.nl|ad\.nl)/[^"\']+)["\']',
-                page, re.I
+                headliner_page, re.I
             )
         if m_ext:
             ext_url = htmlmod.unescape(m_ext.group(1))
-            page = fetch_html(ext_url, timeout=6)
-            url = ext_url
-        img = _extract_og_image_from_html(page, url)
+            ext_page = fetch_html(ext_url, timeout=6)
+            if ext_page:
+                page = ext_page
+                url = ext_url
+                ext_img = _extract_og_image_from_html(ext_page, ext_url)
+                if ext_img:
+                    img = ext_img
         paras = re.findall(r'<p\b[^>]*>(.*?)</p>', page, re.I | re.S)
         cleaned = [clean(p) for p in paras if len(clean(p)) > 55]
         text = "\n".join(cleaned[:10])
@@ -268,7 +274,7 @@ def _call_gemini_editorial(cluster_items):
         }
     }
 
-    models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(
@@ -321,34 +327,38 @@ def refresh_ai_articles():
         if not items:
             _LAST_AI_ERROR = "Geen bronberichten opgehaald van Headliner"
             return
-        clusters = _cluster_news_items(items, max_clusters=16)
+        clusters = _cluster_news_items(items, max_clusters=8)
         with _ARTICLES_LOCK:
             existing_ids = {a["id"]: a for a in _ARTICLES_STORE}
 
-        updated_list = []
+        made_progress = False
         for cl in clusters:
             sig_base = "|".join(sorted(x["title"].lower()[:60] for x in cl["items"]))
             cid = hashlib.sha1(sig_base.encode("utf-8")).hexdigest()[:12]
             if cid in existing_ids:
-                updated_list.append(existing_ids[cid])
+                existing_art = existing_ids[cid]
+                if not existing_art.get("image"):
+                    for src in existing_art.get("sources") or []:
+                        if src.get("url"):
+                            _, _, found_img = _extract_article_body(src["url"])
+                            if found_img:
+                                existing_art["image"] = found_img
+                                with _ARTICLES_LOCK:
+                                    _save_articles_disk()
+                                break
                 continue
             art = _call_gemini_editorial(cl["items"])
             if art:
                 art["id"] = cid
                 art["created_at"] = _now_nl().strftime("%H:%M")
-                updated_list.append(art)
-                time.sleep(4.0)
-            elif _LAST_AI_ERROR and not updated_list:
+                made_progress = True
+                with _ARTICLES_LOCK:
+                    _ARTICLES_STORE.insert(0, art)
+                    del _ARTICLES_STORE[35:]
+                    _save_articles_disk()
+                time.sleep(4.5)
+            elif _LAST_AI_ERROR and not made_progress:
                 break
-
-        if updated_list:
-            with _ARTICLES_LOCK:
-                seen_ids = {a["id"] for a in updated_list}
-                for old in _ARTICLES_STORE:
-                    if old["id"] not in seen_ids and len(updated_list) < 35:
-                        updated_list.append(old)
-                _ARTICLES_STORE[:] = updated_list[:35]
-                _save_articles_disk()
     except Exception as e:
         _LAST_AI_ERROR = str(e)[:400]
     finally:

@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.16"
+VERSION = "v3.17"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")

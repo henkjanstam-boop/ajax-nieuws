@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.12"
+VERSION = "v3.13"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -68,8 +68,11 @@ def fetch_html(url, timeout=8):
 
 def _fetch_many(urls, timeout=6):
     results = {}
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(urls)))) as ex:
-        fut_map = {ex.submit(fetch_html, u, timeout): u for u in urls}
+    unique_urls = list(dict.fromkeys(u for u in urls if u))
+    if not unique_urls:
+        return results
+    with ThreadPoolExecutor(max_workers=min(6, len(unique_urls))) as ex:
+        fut_map = {ex.submit(fetch_html, u, timeout): u for u in unique_urls}
         for fut in as_completed(fut_map):
             u = fut_map[fut]
             try:
@@ -142,7 +145,7 @@ def fetch_news():
 
 
 # ═══════════════════════════════════════════════════════
-# AI NIEUWSREDACTIE (BUNDELEN & SAMENVATTEN MET GEMINI)
+# AI NIEUWSREDACTIE (1-CALL BATCH BUNDELEN & SAMENVATTEN)
 # ═══════════════════════════════════════════════════════
 _STOPWORDS = {
     "ajax", "amsterdam", "voor", "naar", "over", "met", "van", "het", "een",
@@ -227,43 +230,62 @@ def _extract_article_body(url):
         return "", url, ""
 
 
-def _call_gemini_editorial(cluster_items):
+def _call_gemini_editorial_batch(clusters):
     global _LAST_AI_ERROR
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         _LAST_AI_ERROR = "GEMINI_API_KEY ontbreekt"
-        return None
+        return []
 
-    source_blocks = []
-    sources_meta = []
-    best_image = ""
-    for idx, it in enumerate(cluster_items[:4], 1):
-        body, resolved_url, img = _extract_article_body(it["url"])
-        if img and not best_image:
-            best_image = img
-        sources_meta.append({
-            "name": it["source"],
-            "title": it["title"],
-            "url": resolved_url,
-            "time": it["time"]
-        })
-        snippet = body if body else "(Alleen kop beschikbaar; vermoedelijk betaalmuur of videobericht.)"
-        source_blocks.append(
-            f"BRON {idx} ({it['source']} - {it['time']}):\nKop: {it['title']}\nTekst:\n{snippet}"
-        )
+    all_urls = [it["url"] for cl in clusters for it in cl["items"][:3]]
+    extracted_map = {}
+    if all_urls:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(_extract_article_body, u): u for u in dict.fromkeys(all_urls)}
+            for fut in as_completed(futs):
+                u = futs[fut]
+                try:
+                    extracted_map[u] = fut.result()
+                except Exception:
+                    extracted_map[u] = ("", u, "")
+
+    cluster_blocks = []
+    meta_by_idx = {}
+    for c_idx, cl in enumerate(clusters, 1):
+        source_blocks = []
+        sources_meta = []
+        best_image = ""
+        for s_idx, it in enumerate(cl["items"][:3], 1):
+            body, resolved_url, img = extracted_map.get(it["url"], ("", it["url"], ""))
+            if img and not best_image:
+                best_image = img
+            sources_meta.append({
+                "name": it["source"],
+                "title": it["title"],
+                "url": resolved_url,
+                "time": it["time"]
+            })
+            snippet = body[:1400] if body else "(Alleen kop beschikbaar.)"
+            source_blocks.append(f"  Bron {s_idx} ({it['source']} - {it['time']}): {it['title']}\n  {snippet}")
+
+        meta_by_idx[c_idx] = {
+            "image": best_image,
+            "default_cat": cl["items"][0].get("category", "nieuws"),
+            "time": cl["items"][0]["time"],
+            "sources": sources_meta,
+            "cid": cl["cid"]
+        }
+        cluster_blocks.append(f"=== ONDERWERP {c_idx} ===\n" + "\n".join(source_blocks))
 
     prompt = (
         "Je bent eindredacteur van een Nederlandse Ajax-nieuwsapp. "
-        "Hieronder staan één of meerdere nieuwsberichten over hetzelfde Ajax-onderwerp.\n"
-        "Opdracht:\n"
-        "1. Controleer en vergelijk de feiten uit de bronnen. Neem geen onbevestigde verzinsels op.\n"
-        "2. Voeg de informatie samen tot één helder, vlot geschreven Nederlands nieuwsartikel in eigen woorden (geen letterlijke kopie).\n"
-        "3. Geef UITSLUITEND geldig JSON terug met exact deze velden:\n"
-        '{"headline": "Pakkende duidelijke kop (max 95 tekens)", '
-        '"summary": "Korte samenvatting in 1 tot 2 zinnen.", '
-        '"body": "Het volledige nieuwsbericht in 2 tot 3 overzichtelijke alinea\'s gescheiden door \\n\\n.", '
-        '"category": "nieuws|transfer|wedstrijd|jong|jeugd|vrouwen"}\n\n'
-        + "\n\n---\n\n".join(source_blocks)
+        "Schrijf voor ELK genummerd onderwerp hieronder één feitelijk, vlot Nederlands nieuwsartikel in eigen woorden.\n"
+        "Geef UITSLUITEND geldig JSON terug in deze vorm:\n"
+        '{"articles": [{"topic": 1, "headline": "Kop (max 95 tekens)", '
+        '"summary": "Korte samenvatting in 1-2 zinnen.", '
+        '"body": "Volledig bericht in 2 alinea\'s gescheiden door \\n\\n.", '
+        '"category": "nieuws|transfer|wedstrijd|jong|jeugd|vrouwen"}]}\n\n'
+        + "\n\n".join(cluster_blocks)
     )
 
     payload = {
@@ -274,37 +296,41 @@ def _call_gemini_editorial(cluster_items):
         }
     }
 
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
+    models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": api_key
-            },
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST"
         )
         try:
-            with urlopen(req, timeout=22) as resp:
+            with urlopen(req, timeout=35) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             txt = raw["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(txt)
-            if not parsed.get("headline") or not parsed.get("body"):
-                _LAST_AI_ERROR = "Leeg JSON-antwoord van Gemini"
-                continue
-            _LAST_AI_ERROR = ""
-            return {
-                "headline": clean(parsed["headline"]),
-                "summary": clean(parsed.get("summary", "")),
-                "body": parsed["body"].strip(),
-                "image": best_image,
-                "category": parsed.get("category") or cluster_items[0].get("category", "nieuws"),
-                "time": cluster_items[0]["time"],
-                "sources": sources_meta,
-                "source_count": len(sources_meta)
-            }
+            out = []
+            for item in parsed.get("articles") or []:
+                t_idx = int(item.get("topic") or 0)
+                meta = meta_by_idx.get(t_idx)
+                if not meta or not item.get("headline") or not item.get("body"):
+                    continue
+                out.append({
+                    "id": meta["cid"],
+                    "headline": clean(item["headline"]),
+                    "summary": clean(item.get("summary", "")),
+                    "body": item["body"].strip(),
+                    "image": meta["image"],
+                    "category": item.get("category") or meta["default_cat"],
+                    "time": meta["time"],
+                    "created_at": _now_nl().strftime("%H:%M"),
+                    "sources": meta["sources"],
+                    "source_count": len(meta["sources"])
+                })
+            if out:
+                _LAST_AI_ERROR = ""
+                return out
         except Exception as e:
             detail = ""
             if hasattr(e, "read"):
@@ -314,7 +340,7 @@ def _call_gemini_editorial(cluster_items):
                     pass
             _LAST_AI_ERROR = f"[{model}] {e} {detail}".strip()[:450]
             continue
-    return None
+    return []
 
 
 def refresh_ai_articles():
@@ -331,34 +357,22 @@ def refresh_ai_articles():
         with _ARTICLES_LOCK:
             existing_ids = {a["id"]: a for a in _ARTICLES_STORE}
 
-        made_progress = False
+        new_clusters = []
         for cl in clusters:
             sig_base = "|".join(sorted(x["title"].lower()[:60] for x in cl["items"]))
             cid = hashlib.sha1(sig_base.encode("utf-8")).hexdigest()[:12]
-            if cid in existing_ids:
-                existing_art = existing_ids[cid]
-                if not existing_art.get("image"):
-                    for src in existing_art.get("sources") or []:
-                        if src.get("url"):
-                            _, _, found_img = _extract_article_body(src["url"])
-                            if found_img:
-                                existing_art["image"] = found_img
-                                with _ARTICLES_LOCK:
-                                    _save_articles_disk()
-                                break
-                continue
-            art = _call_gemini_editorial(cl["items"])
-            if art:
-                art["id"] = cid
-                art["created_at"] = _now_nl().strftime("%H:%M")
-                made_progress = True
+            if cid not in existing_ids:
+                cl["cid"] = cid
+                new_clusters.append(cl)
+
+        if new_clusters:
+            new_articles = _call_gemini_editorial_batch(new_clusters)
+            if new_articles:
                 with _ARTICLES_LOCK:
-                    _ARTICLES_STORE.insert(0, art)
+                    for art in reversed(new_articles):
+                        _ARTICLES_STORE.insert(0, art)
                     del _ARTICLES_STORE[35:]
                     _save_articles_disk()
-                time.sleep(4.5)
-            elif _LAST_AI_ERROR and not made_progress:
-                break
     except Exception as e:
         _LAST_AI_ERROR = str(e)[:400]
     finally:
@@ -369,7 +383,7 @@ def _ai_background_loop():
     time.sleep(2)
     while True:
         refresh_ai_articles()
-        time.sleep(20 * 60)
+        time.sleep(30 * 60)
 
 
 def original_voetbalprimeur_url(headliner_url):

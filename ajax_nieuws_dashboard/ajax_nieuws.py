@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.13"
+VERSION = "v3.14"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -204,17 +204,21 @@ def _extract_article_body(url):
         headliner_page = fetch_html(url, timeout=6)
         img = _extract_og_image_from_html(headliner_page, url)
         page = headliner_page
+
+        # 1. Zoek directe externe link naar bekende voetbal-/nieuwssites
         m_ext = re.search(
-            r'href=["\'](https?://(?!.*headliner\.nl)[^"\']+)["\'][^>]*>(?:[^<]*(?:lees|artikel|bron|verder|origineel))',
+            r'href=["\'](https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|vi\.nl|espn\.nl|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl|fcupdate\.nl|soccernews\.nl)/[^"\']+)["\']',
             headliner_page, re.I
         )
+        # 2. Zoek anders een Headliner-redirectlink (/goto, /out, /redirect) of overige externe link
         if not m_ext:
             m_ext = re.search(
-                r'href=["\'](https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|vi\.nl|espn\.nl|nu\.nl|nos\.nl|ad\.nl)/[^"\']+)["\']',
+                r'href=["\']((?:https?://(?:www\.)?headliner\.nl)?/(?:goto|out|redirect|klik|link)[^"\']+|https?://(?!.*headliner\.nl)[^"\']+)["\']',
                 headliner_page, re.I
             )
+
         if m_ext:
-            ext_url = htmlmod.unescape(m_ext.group(1))
+            ext_url = urljoin(url, htmlmod.unescape(m_ext.group(1)))
             ext_page = fetch_html(ext_url, timeout=6)
             if ext_page:
                 page = ext_page
@@ -222,6 +226,16 @@ def _extract_article_body(url):
                 ext_img = _extract_og_image_from_html(ext_page, ext_url)
                 if ext_img:
                     img = ext_img
+
+        # 3. Fallback: zoek een groot artikelplaatje (<img src="...">) als og:image ontbreekt
+        if not img:
+            for m_img in re.finditer(r'<img[^>]+(?:src|data-src)=["\'](https?://[^"\']+\.(?:jpg|jpeg|webp|png)[^"\']*)["\']', page, re.I):
+                cand = htmlmod.unescape(m_img.group(1))
+                low = cand.lower()
+                if not any(x in low for x in ("logo", "favicon", "headliner", "placeholder", "avatar", "icon", "sprite", "1x1")):
+                    img = cand
+                    break
+
         paras = re.findall(r'<p\b[^>]*>(.*?)</p>', page, re.I | re.S)
         cleaned = [clean(p) for p in paras if len(clean(p)) > 55]
         text = "\n".join(cleaned[:10])
@@ -364,6 +378,14 @@ def refresh_ai_articles():
             if cid not in existing_ids:
                 cl["cid"] = cid
                 new_clusters.append(cl)
+            elif not existing_ids[cid].get("image"):
+                for it in cl["items"][:3]:
+                    _, _, found_img = _extract_article_body(it["url"])
+                    if found_img:
+                        existing_ids[cid]["image"] = found_img
+                        with _ARTICLES_LOCK:
+                            _save_articles_disk()
+                        break
 
         if new_clusters:
             new_articles = _call_gemini_editorial_batch(new_clusters)

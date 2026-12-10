@@ -209,19 +209,19 @@ def _extract_article_body(url):
         page = headliner_page
         unescaped_hl = htmlmod.unescape(headliner_page).replace("\\/", "/")
 
-        # 1. Zoek rechtstreeks naar artikel-URL's (ook protocol-relatief //...) van Nederlandse voetbal-/nieuwssites
+        # 1. Zoek rechtstreeks naar externe artikel-URL's (ook zonder www. of //)
         m_ext = re.search(
-            r'((?:https?:)?//(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|soccernews\.nl|fcupdate\.nl|vi\.nl|espn\.nl|voetbalnieuws\.nl|footballtransfers\.com|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl|gelderlander\.nl|parool\.nl)/[^"\'<>\s&]+)',
+            r'((?:https?:)?//(?:[a-z0-9-]+\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|soccernews\.nl|fcupdate\.nl|vi\.nl|espn\.nl|voetbalnieuws\.nl|footballtransfers\.com|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl|lc\.nl|parool\.nl|gelderlander\.nl)/[^"\'<>\s&]+)',
             unescaped_hl, re.I
         )
 
-        # 2. Zoek anders een meta-refresh of relatieve redirect-link op Headliner
+        # 2. Zoek anders een meta-refresh, JS-redirect of relatieve Headliner-doorverwijslink
         if not m_ext:
-            m_meta = re.search(r'url=(["\']?)((?:https?:)?//[^"\'\s>]+|/[^"\'\s>]+)\1', unescaped_hl, re.I)
-            if m_meta and "headliner.nl" not in m_meta.group(2).lower():
+            m_meta = re.search(r'(?:url=|location\.href\s*=\s*)(["\']?)((?:https?:)?//[^"\'\s>;]+|/[^"\'\s>;]+)\1', unescaped_hl, re.I)
+            if m_meta and "headliner.nl/headliner.php?c=" not in m_meta.group(2).lower():
                 m_ext = m_meta
         if not m_ext:
-            m_rel = re.search(r'href=["\'](/(?:goto|out|redirect|klik|link|ext)[^"\']+)["\']', unescaped_hl, re.I)
+            m_rel = re.search(r'href=["\']([^"\']*(?:go=|out|redirect|klik|link|ext)[^"\']+)["\']', unescaped_hl, re.I)
             if m_rel:
                 m_ext = m_rel
 
@@ -255,7 +255,6 @@ def _extract_article_body(url):
         return text[:3200], url, img
     except Exception:
         return "", url, ""
-
 
 def _call_gemini_editorial_batch(clusters):
     global _LAST_AI_ERROR

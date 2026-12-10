@@ -252,7 +252,7 @@
     background: linear-gradient(to top, rgba(8,10,15,0.97) 0%, rgba(8,10,15,0.35) 55%, transparent 100%);
   }
   .hero-badge-row {
-    position: absolute; top: 16px; left: 16px; display: flex; gap: 8px;
+    position: absolute; top: 16px; left: 16px; display: flex; gap: 8px; flex-wrap: wrap;
   }
   .cat-pill {
     padding: 4px 10px; border-radius: 50px;
@@ -284,11 +284,40 @@
     padding: 16px 18px;
     cursor: pointer;
     transition: border-color 0.2s, transform 0.2s, background 0.2s;
+    display: flex;
+    align-items: stretch;
+    gap: 16px;
   }
   .ai-card:hover {
     border-color: rgba(210, 18, 46, 0.45);
     background: var(--surface-2);
     transform: translateY(-1px);
+  }
+  .ai-card-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .ai-card-thumb {
+    width: 148px;
+    min-height: 112px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .ai-card-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.35s ease;
+  }
+  .ai-card:hover .ai-card-thumb img {
+    transform: scale(1.04);
   }
   .ai-card-top {
     display: flex;
@@ -441,6 +470,15 @@
     padding: 22px 24px;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+  }
+  .am-hero-img {
+    width: 100%;
+    max-height: 250px;
+    object-fit: cover;
+    border-radius: 12px;
+    margin-bottom: 16px;
+    border: 1px solid var(--border);
+    display: block;
   }
   .am-title {
     font-size: 22px;
@@ -934,6 +972,15 @@
     .am-scroll { padding: 18px; }
     .am-title { font-size: 19px; }
 
+    .ai-card {
+      flex-direction: column-reverse;
+      gap: 12px;
+    }
+    .ai-card-thumb {
+      width: 100%;
+      height: 155px;
+    }
+
     /* Compacte Eredivisie- & Conference League-stand zonder DV, DT en VORM zodat alles op 1 scherm past */
     #fullStandTable .stand-row,
     #conferenceLeagueTable .stand-row {
@@ -1067,12 +1114,13 @@
           <div class="skeleton" style="height:280px;margin-bottom:24px;border-radius:14px;"></div>
         </div>
 
-        <!-- AI REDACTIE BUNDELS -->
+        <!-- AJAX NIEUWS BY GEMINI -->
         <div id="aiArticlesSection">
           <div class="sec-head">
             <div class="sec-title">
               <div class="sec-accent"></div>
-              <h2>AJAX REDACTIE (SAMENGEVAT)</h2>
+              <h2>AJAX NIEUWS</h2>
+              <span class="cat-pill cat-ai" style="font-size:10px;padding:3px 9px;">✨ by Gemini</span>
             </div>
             <input type="search" class="search-input" id="newsSearch" placeholder="Zoek op speler of onderwerp..." oninput="renderAiArticles(true)">
           </div>
@@ -1233,6 +1281,7 @@
       <button class="am-close" onclick="closeArticleModal()" aria-label="Sluiten">×</button>
     </div>
     <div class="am-scroll">
+      <div id="amImageWrap"></div>
       <h2 class="am-title" id="amTitle"></h2>
       <div class="am-lead" id="amLead"></div>
       <div class="am-body" id="amBody"></div>
@@ -1379,12 +1428,41 @@ function renderTicker() {
   track.innerHTML = items + items;
 }
 
+function getHeroArticle() {
+  if (!AI_ARTICLES.length) return null;
+  const item = FEATURED_NEWS || ALL_NEWS[0];
+  if (item) {
+    const matched = AI_ARTICLES.find(art =>
+      (art.sources || []).some(s =>
+        (s.url && item.url && s.url === item.url) ||
+        (s.title && item.title && s.title.toLowerCase() === item.title.toLowerCase())
+      )
+    );
+    if (matched) return matched;
+  }
+  return AI_ARTICLES[0];
+}
+
+function resolveArticleImage(art) {
+  if (!art) return '';
+  if (art.image) return art.image;
+  const item = FEATURED_NEWS || ALL_NEWS[0];
+  if (item && item.image) {
+    const isSame = (art.sources || []).some(s =>
+      (s.url && item.url && s.url === item.url) ||
+      (s.title && item.title && s.title.toLowerCase() === item.title.toLowerCase())
+    );
+    if (isSame) return item.image;
+  }
+  return '';
+}
+
 function renderAiArticles(aiEnabled) {
   const list = document.getElementById('aiArticlesList');
   const q = (document.getElementById('newsSearch')?.value || '').trim().toLowerCase();
 
   if (!AI_ARTICLES.length) {
-    list.innerHTML = `<div class="empty-state" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;">De AI-redactie schrijft op dit moment de samengevatte Ajax-artikelen. Ververs over 30 seconden.</div>`;
+    list.innerHTML = `<div class="empty-state" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;">Ajax Nieuws by Gemini schrijft op dit moment de samengevatte artikelen. Ververs over 30 seconden.</div>`;
     return;
   }
 
@@ -1404,21 +1482,30 @@ function renderAiArticles(aiEnabled) {
   list.innerHTML = filtered.map(art => {
     const cnt = art.source_count || (art.sources ? art.sources.length : 1);
     const sourceNames = (art.sources || []).map(s => s.name).filter(Boolean).slice(0, 3).join(', ');
+    const imgUrl = resolveArticleImage(art);
+    const thumbHtml = imgUrl
+      ? `<div class="ai-card-thumb"><img src="${escHtml(imgUrl)}" alt="" loading="lazy" onerror="this.parentElement.style.display='none'"></div>`
+      : '';
     return `
       <article class="ai-card" onclick="openArticleModal('${escHtml(art.id)}')">
-        <div class="ai-card-top">
-          <div class="ai-card-badges">
-            <span class="ai-tag">${escHtml(art.category || 'nieuws')}</span>
-            <span class="ai-sources-badge">✓ ${cnt} ${cnt === 1 ? 'bron' : 'bronnen'}</span>
+        <div class="ai-card-main">
+          <div>
+            <div class="ai-card-top">
+              <div class="ai-card-badges">
+                <span class="ai-tag">${escHtml(art.category || 'nieuws')}</span>
+                <span class="ai-sources-badge">✓ ${cnt} ${cnt === 1 ? 'bron' : 'bronnen'}</span>
+              </div>
+              <span class="ai-card-time">${escHtml(art.time || '')}</span>
+            </div>
+            <h3 class="ai-card-title">${escHtml(art.headline)}</h3>
+            <p class="ai-card-summary">${escHtml(art.summary)}</p>
           </div>
-          <span class="ai-card-time">${escHtml(art.time || '')}</span>
+          <div class="ai-card-footer">
+            <span>${escHtml(sourceNames || 'Ajax nieuwsbronnen')}</span>
+            <span class="ai-read-more">Lees verhaal →</span>
+          </div>
         </div>
-        <h3 class="ai-card-title">${escHtml(art.headline)}</h3>
-        <p class="ai-card-summary">${escHtml(art.summary)}</p>
-        <div class="ai-card-footer">
-          <span>${escHtml(sourceNames || 'Ajax nieuwsbronnen')}</span>
-          <span class="ai-read-more">Lees verhaal →</span>
-        </div>
+        ${thumbHtml}
       </article>`;
   }).join('');
 }
@@ -1433,6 +1520,12 @@ function openArticleModal(articleId) {
     <span class="ai-sources-badge">✓ ${cnt} ${cnt === 1 ? 'bron' : 'bronnen'} samengevoegd</span>
     <span>• ${escHtml(art.time || '')}</span>
   `;
+
+  const imgUrl = resolveArticleImage(art);
+  document.getElementById('amImageWrap').innerHTML = imgUrl
+    ? `<img class="am-hero-img" src="${escHtml(imgUrl)}" alt="" onerror="this.style.display='none'">`
+    : '';
+
   document.getElementById('amTitle').textContent = art.headline;
   document.getElementById('amLead').textContent = art.summary || '';
 
@@ -1488,33 +1581,24 @@ function renderScoreStrip() {
 
 function renderHero() {
   const heroContainer = document.getElementById('heroContainer');
-  const item = FEATURED_NEWS || ALL_NEWS[0];
+  const heroAi = getHeroArticle();
+  const fallbackItem = FEATURED_NEWS || ALL_NEWS[0];
 
-  // Zoek het AI-artikel waarin dit VoetbalPrimeur-bericht is verwerkt
-  const matchedAi = item
-    ? AI_ARTICLES.find(art =>
-        (art.sources || []).some(s =>
-          (s.url && item.url && s.url === item.url) ||
-          (s.title && item.title && s.title.toLowerCase() === item.title.toLowerCase())
-        )
-      )
-    : AI_ARTICLES[0];
-
-  if (!item && !matchedAi) {
+  if (!heroAi && !fallbackItem) {
     heroContainer.innerHTML = '';
     return;
   }
 
-  const imgUrl = item ? item.image : '';
-  const imgHtml = imgUrl
-    ? `<img src="${escHtml(imgUrl)}" alt="" onerror="this.style.display='none'">`
-    : `<div style="height:100%;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:64px;letter-spacing:4px;color:rgba(210,18,46,0.25);">AFC AJAX</div>`;
+  if (heroAi) {
+    const imgUrl = resolveArticleImage(heroAi);
+    const imgHtml = imgUrl
+      ? `<img src="${escHtml(imgUrl)}" alt="" onerror="this.style.display='none'">`
+      : `<div style="height:100%;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:64px;letter-spacing:4px;color:rgba(210,18,46,0.25);">AFC AJAX</div>`;
 
-  if (matchedAi) {
-    const cnt = matchedAi.source_count || (matchedAi.sources ? matchedAi.sources.length : 1);
+    const cnt = heroAi.source_count || (heroAi.sources ? heroAi.sources.length : 1);
     const sourceLabel = `${cnt} ${cnt === 1 ? 'bron' : 'bronnen'} samengevat`;
     heroContainer.innerHTML = `
-      <div class="hero-card" onclick="openArticleModal('${escHtml(matchedAi.id)}')">
+      <div class="hero-card" onclick="openArticleModal('${escHtml(heroAi.id)}')">
         <div class="hero-img-wrap">
           ${imgHtml}
           <div class="hero-img-overlay"></div>
@@ -1524,36 +1608,41 @@ function renderHero() {
           </div>
           <div class="hero-content">
             <div class="hero-meta">
-              <span class="hero-source">VoetbalPrimeur • Ajax Redactie</span>
+              <span class="hero-source">Ajax Nieuws • by Gemini</span>
               <span>•</span>
-              <span>${escHtml(matchedAi.time || item.time)}</span>
+              <span>${escHtml(heroAi.time || '')}</span>
             </div>
-            <h2 class="hero-title">${escHtml(matchedAi.headline)}</h2>
+            <h2 class="hero-title">${escHtml(heroAi.headline)}</h2>
           </div>
         </div>
       </div>`;
     return;
   }
 
+  const imgUrl = fallbackItem.image || '';
+  const imgHtml = imgUrl
+    ? `<img src="${escHtml(imgUrl)}" alt="" onerror="this.style.display='none'">`
+    : `<div style="height:100%;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:64px;letter-spacing:4px;color:rgba(210,18,46,0.25);">AFC AJAX</div>`;
+
   heroContainer.innerHTML = `
-    <a class="hero-card" href="${escHtml(item.url)}" target="_blank" rel="noopener">
+    <div class="hero-card" style="cursor:default;">
       <div class="hero-img-wrap">
         ${imgHtml}
         <div class="hero-img-overlay"></div>
         <div class="hero-badge-row">
-          <span class="cat-pill cat-nieuws">UITGELICHT</span>
-          <span class="cat-pill cat-club">${escHtml(item.source)}</span>
+          <span class="cat-pill cat-nieuws">HOOFDPUNT</span>
+          <span class="cat-pill cat-ai">Wordt samengevat...</span>
         </div>
         <div class="hero-content">
           <div class="hero-meta">
-            <span class="hero-source">${escHtml(item.source)}</span>
+            <span class="hero-source">${escHtml(fallbackItem.source)}</span>
             <span>•</span>
-            <span>${escHtml(item.time)}</span>
+            <span>${escHtml(fallbackItem.time)}</span>
           </div>
-          <h2 class="hero-title">${escHtml(item.title)}</h2>
+          <h2 class="hero-title">${escHtml(fallbackItem.title)}</h2>
         </div>
       </div>
-    </a>`;
+    </div>`;
 }
 
 function renderNextMatchWidget() {

@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.10"
+VERSION = "v3.11"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -180,20 +180,45 @@ def _cluster_news_items(items, max_clusters=16):
     return clusters
 
 
+def _extract_og_image_from_html(page, base_url):
+    patterns = [
+        r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url)?["\']',
+        r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']'
+    ]
+    for pat in patterns:
+        m = re.search(pat, page, re.I)
+        if m:
+            cand = urljoin(base_url, htmlmod.unescape(m.group(1)))
+            if not any(x in cand.lower() for x in ("logo", "favicon", "headliner", "placeholder")):
+                return cand
+    return ""
+
+
 def _extract_article_body(url):
     try:
         page = fetch_html(url, timeout=6)
-        m_ext = re.search(r'href=["\'](https?://(?!.*headliner\.nl)[^"\']+)["\'][^>]*>(?:[^<]*(?:lees|artikel|bron|verder|origineel))', page, re.I)
+        m_ext = re.search(
+            r'href=["\'](https?://(?!.*headliner\.nl)[^"\']+)["\'][^>]*>(?:[^<]*(?:lees|artikel|bron|verder|origineel))',
+            page, re.I
+        )
+        if not m_ext:
+            m_ext = re.search(
+                r'href=["\'](https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|vi\.nl|espn\.nl|nu\.nl|nos\.nl|ad\.nl)/[^"\']+)["\']',
+                page, re.I
+            )
         if m_ext:
             ext_url = htmlmod.unescape(m_ext.group(1))
             page = fetch_html(ext_url, timeout=6)
             url = ext_url
+        img = _extract_og_image_from_html(page, url)
         paras = re.findall(r'<p\b[^>]*>(.*?)</p>', page, re.I | re.S)
         cleaned = [clean(p) for p in paras if len(clean(p)) > 55]
         text = "\n".join(cleaned[:10])
-        return text[:3200], url
+        return text[:3200], url, img
     except Exception:
-        return "", url
+        return "", url, ""
 
 
 def _call_gemini_editorial(cluster_items):
@@ -205,8 +230,11 @@ def _call_gemini_editorial(cluster_items):
 
     source_blocks = []
     sources_meta = []
+    best_image = ""
     for idx, it in enumerate(cluster_items[:4], 1):
-        body, resolved_url = _extract_article_body(it["url"])
+        body, resolved_url, img = _extract_article_body(it["url"])
+        if img and not best_image:
+            best_image = img
         sources_meta.append({
             "name": it["source"],
             "title": it["title"],
@@ -265,6 +293,7 @@ def _call_gemini_editorial(cluster_items):
                 "headline": clean(parsed["headline"]),
                 "summary": clean(parsed.get("summary", "")),
                 "body": parsed["body"].strip(),
+                "image": best_image,
                 "category": parsed.get("category") or cluster_items[0].get("category", "nieuws"),
                 "time": cluster_items[0]["time"],
                 "sources": sources_meta,
@@ -357,16 +386,7 @@ def original_voetbalprimeur_url(headliner_url):
 def og_image(url):
     try:
         page = fetch_html(url, 6)
-        patterns = [
-            r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url)?["\']',
-            r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)',
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']'
-        ]
-        for pat in patterns:
-            m = re.search(pat, page, re.I)
-            if m:
-                return urljoin(url, htmlmod.unescape(m.group(1)))
+        return _extract_og_image_from_html(page, url)
     except Exception:
         pass
     return ""

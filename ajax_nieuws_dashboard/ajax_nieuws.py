@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.14"
+VERSION = "v3.15"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -204,21 +204,22 @@ def _extract_article_body(url):
         headliner_page = fetch_html(url, timeout=6)
         img = _extract_og_image_from_html(headliner_page, url)
         page = headliner_page
+        unescaped_hl = htmlmod.unescape(headliner_page)
 
-        # 1. Zoek directe externe link naar bekende voetbal-/nieuwssites
+        # 1. Zoek rechtstreeks naar artikel-URL's van bekende voetbal-/nieuwssites (ook in JS / meta-refresh)
         m_ext = re.search(
-            r'href=["\'](https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|vi\.nl|espn\.nl|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl|fcupdate\.nl|soccernews\.nl)/[^"\']+)["\']',
-            headliner_page, re.I
+            r'(https?://(?:www\.)?(?:voetbalprimeur\.nl|ajaxshowtime\.com|soccernews\.nl|fcupdate\.nl|vi\.nl|espn\.nl|voetbalnieuws\.nl|footballtransfers\.com|nu\.nl|nos\.nl|ad\.nl|telegraaf\.nl)/[^"\'<>\s&]+)',
+            unescaped_hl, re.I
         )
-        # 2. Zoek anders een Headliner-redirectlink (/goto, /out, /redirect) of overige externe link
+
+        # 2. Zoek anders een meta-refresh of interne redirect-link op Headliner
         if not m_ext:
-            m_ext = re.search(
-                r'href=["\']((?:https?://(?:www\.)?headliner\.nl)?/(?:goto|out|redirect|klik|link)[^"\']+|https?://(?!.*headliner\.nl)[^"\']+)["\']',
-                headliner_page, re.I
-            )
+            m_meta = re.search(r'url=(["\']?)(https?://[^"\'\s>]+)\1', unescaped_hl, re.I)
+            if m_meta and "headliner.nl" not in m_meta.group(2).lower():
+                m_ext = m_meta
 
         if m_ext:
-            ext_url = urljoin(url, htmlmod.unescape(m_ext.group(1)))
+            ext_url = m_ext.group(m_ext.lastindex)
             ext_page = fetch_html(ext_url, timeout=6)
             if ext_page:
                 page = ext_page
@@ -227,12 +228,12 @@ def _extract_article_body(url):
                 if ext_img:
                     img = ext_img
 
-        # 3. Fallback: zoek een groot artikelplaatje (<img src="...">) als og:image ontbreekt
+        # 3. Fallback: zoek een artikelafbeelding (<img src="...">) als og:image ontbreekt
         if not img:
             for m_img in re.finditer(r'<img[^>]+(?:src|data-src)=["\'](https?://[^"\']+\.(?:jpg|jpeg|webp|png)[^"\']*)["\']', page, re.I):
                 cand = htmlmod.unescape(m_img.group(1))
                 low = cand.lower()
-                if not any(x in low for x in ("logo", "favicon", "headliner", "placeholder", "avatar", "icon", "sprite", "1x1")):
+                if not any(x in low for x in ("logo", "favicon", "headliner", "placeholder", "avatar", "icon", "sprite", "1x1", "banner")):
                     img = cand
                     break
 
@@ -1578,6 +1579,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"version": VERSION, "ok": True})
             self.send_response(404)
             self.end_headers()
+            if p == "/api/reset-articles":
+                with _ARTICLES_LOCK:
+                    _ARTICLES_STORE.clear()
+                    _save_articles_disk()
+                _CACHE.clear()
+                threading.Thread(target=refresh_ai_articles, daemon=True).start()
+                return self.send_json({"version": VERSION, "reset": True})
         except Exception as e:
             self.send_json({"version": VERSION, "error": str(e)}, 500)
 

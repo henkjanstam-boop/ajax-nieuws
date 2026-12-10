@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.17"
+VERSION = "v3.18"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -319,12 +319,11 @@ def _call_gemini_editorial_batch(clusters):
         "generationConfig": {
             "temperature": 0.35,
             "maxOutputTokens": 4096,
-            "responseMimeType": "application/json",
-            "thinkingConfig": {"thinkingBudget": 0}
+            "responseMimeType": "application/json"
         }
     }
 
-    models = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+    models = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(

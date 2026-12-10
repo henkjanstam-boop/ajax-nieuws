@@ -7,7 +7,7 @@ import json, re, html as htmlmod, os, time, hashlib, threading
 from html.parser import HTMLParser
 from datetime import date, datetime, timezone, timedelta
 
-VERSION = "v3.15"
+VERSION = "v3.16"
 BASE = os.path.dirname(os.path.abspath(__file__))
 HEADLINER = "https://ajax.headliner.nl/"
 ARTICLES_FILE = os.path.join(BASE, "articles_cache.json")
@@ -145,7 +145,7 @@ def fetch_news():
 
 
 # ═══════════════════════════════════════════════════════
-# AI NIEUWSREDACTIE (1-CALL BATCH BUNDELEN & SAMENVATTEN)
+# AI NIEUWSREDACTIE (SNELLE 1-CALL FLASH-LITE BATCH)
 # ═══════════════════════════════════════════════════════
 _STOPWORDS = {
     "ajax", "amsterdam", "voor", "naar", "over", "met", "van", "het", "een",
@@ -280,7 +280,7 @@ def _call_gemini_editorial_batch(clusters):
                 "url": resolved_url,
                 "time": it["time"]
             })
-            snippet = body[:1400] if body else "(Alleen kop beschikbaar.)"
+            snippet = body[:750] if body else "(Alleen kop beschikbaar.)"
             source_blocks.append(f"  Bron {s_idx} ({it['source']} - {it['time']}): {it['title']}\n  {snippet}")
 
         meta_by_idx[c_idx] = {
@@ -307,11 +307,13 @@ def _call_gemini_editorial_batch(clusters):
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.35,
-            "responseMimeType": "application/json"
+            "maxOutputTokens": 4096,
+            "responseMimeType": "application/json",
+            "thinkingConfig": {"thinkingBudget": 0}
         }
     }
 
-    models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = Request(
@@ -321,7 +323,7 @@ def _call_gemini_editorial_batch(clusters):
             method="POST"
         )
         try:
-            with urlopen(req, timeout=35) as resp:
+            with urlopen(req, timeout=75) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             txt = raw["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(txt)
@@ -1577,8 +1579,6 @@ class H(BaseHTTPRequestHandler):
                 _CACHE.clear()
                 threading.Thread(target=refresh_ai_articles, daemon=True).start()
                 return self.send_json({"version": VERSION, "ok": True})
-            self.send_response(404)
-            self.end_headers()
             if p == "/api/reset-articles":
                 with _ARTICLES_LOCK:
                     _ARTICLES_STORE.clear()
@@ -1586,6 +1586,8 @@ class H(BaseHTTPRequestHandler):
                 _CACHE.clear()
                 threading.Thread(target=refresh_ai_articles, daemon=True).start()
                 return self.send_json({"version": VERSION, "reset": True})
+            self.send_response(404)
+            self.end_headers()
         except Exception as e:
             self.send_json({"version": VERSION, "error": str(e)}, 500)
 

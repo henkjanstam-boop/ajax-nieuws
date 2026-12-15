@@ -14,7 +14,7 @@ from flask import Flask, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder=".", static_url_path="")
 
-VERSION = "v3.19"
+VERSION = "v3.20"
 BOOT_TIME = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 HEADERS = {
@@ -88,6 +88,20 @@ def fetch_html(url, timeout=10, extra_headers=None):
             return raw.decode(charset, errors="replace")
         except Exception:
             return raw.decode("utf-8", errors="replace")
+
+
+def _fetch_json(url, timeout=10):
+    raw = fetch_html(url, timeout=timeout, extra_headers={"Accept": "application/json,text/plain,*/*"})
+    return json.loads(raw)
+
+
+def _espn_stat(stats_list, *names):
+    for s in stats_list or []:
+        if s.get("name") in names or s.get("shortDisplayName") in names:
+            val = s.get("displayValue")
+            if val is not None:
+                return str(val)
+    return "0"
 
 
 def clean(text):
@@ -660,38 +674,65 @@ threading.Thread(target=_background_editorial_loop, daemon=True).start()
 
 
 # ---------------------------------------------------------
-# 3. EREDIVISIE STAND & TOPSCORERS
+# 3. EREDIVISIE STAND & TOPSCORERS (ESPN JSON + FALLBACK)
 # ---------------------------------------------------------
 def scrape_eredivisie_stand():
-    url = "https://eredivisie.nl/competitie/stand/"
-    page = fetch_html(url, timeout=10)
     rows = []
-
-    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", page, re.S | re.I):
-        cells = [clean(td) for td in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", tr, re.S | re.I)]
-        if len(cells) >= 8 and cells[0].isdigit():
-            pos = int(cells[0])
-            club = cells[1]
-            if not club or club.lower() == "club":
-                continue
-            gs = cells[2]
-            w = cells[3]
-            g = cells[4]
-            v = cells[5]
-            pts = cells[6]
-            goals = cells[7]
-            ds = cells[8] if len(cells) > 8 else ""
+    # Bron 1: ESPN JSON API
+    try:
+        data = _fetch_json("https://site.api.espn.com/apis/v2/sports/soccer/ned.1/standings", timeout=8)
+        children = data.get("children") or [data]
+        entries = children[0].get("standings", {}).get("entries", [])
+        for idx, entry in enumerate(entries, 1):
+            team = entry.get("team", {})
+            club = team.get("shortDisplayName") or team.get("displayName") or team.get("name") or ""
+            stats = entry.get("stats", [])
+            pos_str = _espn_stat(stats, "rank")
+            pos = int(pos_str) if pos_str.isdigit() else idx
+            gf = _espn_stat(stats, "pointsFor")
+            ga = _espn_stat(stats, "pointsAgainst")
             rows.append({
                 "pos": pos,
                 "club": club,
-                "gs": gs,
-                "w": w,
-                "g": g,
-                "v": v,
-                "pts": pts,
-                "goals": goals,
-                "ds": ds,
+                "gs": _espn_stat(stats, "gamesPlayed"),
+                "w": _espn_stat(stats, "wins"),
+                "g": _espn_stat(stats, "ties"),
+                "v": _espn_stat(stats, "losses"),
+                "pts": _espn_stat(stats, "points"),
+                "goals": f"{gf}-{ga}",
+                "ds": _espn_stat(stats, "pointDifferential"),
             })
+    except Exception:
+        pass
+
+    if len(rows) >= 10:
+        rows.sort(key=lambda r: r["pos"])
+        return rows[:18]
+
+    # Bron 2 (Fallback): Transfermarkt
+    rows = []
+    try:
+        page = fetch_html("https://www.transfermarkt.nl/eredivisie/tabelle/wettbewerb/NL1/saison_id/2026", timeout=10)
+        for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", page, re.S | re.I):
+            tds = [clean(td) for td in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.S | re.I)]
+            if len(tds) >= 9 and tds[0].isdigit():
+                pos = int(tds[0])
+                club = tds[2] if len(tds[1]) <= 2 else tds[1]
+                if not club or club.lower() == "club":
+                    continue
+                rows.append({
+                    "pos": pos,
+                    "club": club,
+                    "gs": tds[3],
+                    "w": tds[4],
+                    "g": tds[5],
+                    "v": tds[6],
+                    "pts": tds[9] if len(tds) > 9 else tds[8],
+                    "goals": tds[7].replace(":", "-"),
+                    "ds": tds[8] if len(tds) > 9 else "0",
+                })
+    except Exception:
+        pass
 
     rows.sort(key=lambda r: r["pos"])
     return rows[:18]
@@ -753,188 +794,172 @@ def scrape_eredivisie_scorers():
 
 
 # ---------------------------------------------------------
-# 4. EREDIVISIE PROGRAMMA & LIVE TUSSENSTANDEN (VOETBALSCORE)
+# 4. EREDIVISIE PROGRAMMA & LIVE TUSSENSTANDEN (ESPN JSON)
 # ---------------------------------------------------------
-def _fetch_voetbalscore_day(date_str):
-    url = f"https://www.voetbalscore.nl/eredivisie/programma/{date_str}/"
-    try:
-        page = fetch_html(url, timeout=8)
-    except Exception:
-        return []
-
-    matches = []
-    seen = set()
-
-    for m in re.finditer(r'href=["\'][^"\']*?/eredivisie/wedstrijd/[^"\']+["\'][^>]*>(.*?)</a>', page, re.S | re.I):
-        block = m.group(1)
-        lines = [clean(x) for x in re.findall(r">([^<>]+)<", block) if clean(x)]
-        if len(lines) < 3:
-            continue
-
-        status_token = lines[0]
-        state = "scheduled"
-        kickoff = ""
-        score = ""
-        status_label = ""
-
-        if re.match(r"^\d{1,2}:\d{2}$", status_token):
-            state = "scheduled"
-            kickoff = status_token
-            teams = lines[1:3]
-        elif status_token.lower() in ("eindstand", "afgelopen", "einde", "ft", "aet", "pen"):
-            state = "finished"
-            status_label = "Eindstand"
-            teams = lines[1:3]
-            nums = [x for x in lines[3:] if re.match(r"^\d{1,2}$", x)]
-            if len(nums) >= 2:
-                score = f"{nums[0]} - {nums[1]}"
-        elif re.match(r"^\d{1,3}(?:\+\d+)?['′]$", status_token) or status_token.lower() in ("rust", "ht", "live"):
-            state = "live"
-            status_label = status_token
-            teams = lines[1:3]
-            nums = [x for x in lines[3:] if re.match(r"^\d{1,2}$", x)]
-            if len(nums) >= 2:
-                score = f"{nums[0]} - {nums[1]}"
-        else:
-            continue
-
-        if len(teams) < 2:
-            continue
-
-        home, away = teams[0], teams[1]
-        key = (date_str, home.lower(), away.lower())
-        if key in seen:
-            continue
-        seen.add(key)
-
-        matches.append({
-            "date": date_str,
-            "time": kickoff,
-            "competition": "Eredivisie",
-            "home": home,
-            "away": away,
-            "state": state,
-            "score": score,
-            "status_label": status_label,
-            "ajax": ("ajax" in home.lower() or "ajax" in away.lower()),
-        })
-
-    return matches
-
-
 def scrape_eredivisie_program():
     today = datetime.now(timezone.utc).date()
-    dates = [(today + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(-7, 22)]
-
+    start_d = (today - timedelta(days=7)).strftime("%Y%m%d")
+    end_d = (today + timedelta(days=21)).strftime("%Y%m%d")
     all_matches = []
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        for day_matches in ex.map(_fetch_voetbalscore_day, dates):
-            all_matches.extend(day_matches)
+    seen = set()
+
+    leagues = [
+        ("ned.1", "Eredivisie"),
+        ("uefa.europa.conf", "Conference League"),
+        ("ned.cup", "KNVB Beker"),
+    ]
+
+    for slug, comp_label in leagues:
+        try:
+            url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={start_d}-{end_d}&limit=100"
+            data = _fetch_json(url, timeout=8)
+            for ev in data.get("events", []):
+                comp = (ev.get("competitions") or [{}])[0]
+                competitors = comp.get("competitors") or []
+                if len(competitors) < 2:
+                    continue
+                home_obj = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+                away_obj = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+
+                home = home_obj.get("team", {}).get("shortDisplayName") or home_obj.get("team", {}).get("displayName") or ""
+                away = away_obj.get("team", {}).get("shortDisplayName") or away_obj.get("team", {}).get("displayName") or ""
+                if slug != "ned.1" and "ajax" not in home.lower() and "ajax" not in away.lower():
+                    continue
+
+                raw_date = ev.get("date", "")
+                date_str = raw_date[:10] if len(raw_date) >= 10 else ""
+                time_str = ""
+                if "T" in raw_date:
+                    try:
+                        dt_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                        dt_nl = dt_utc + timedelta(hours=1)
+                        date_str = dt_nl.strftime("%Y-%m-%d")
+                        time_str = dt_nl.strftime("%H:%M")
+                    except Exception:
+                        time_str = raw_date[11:16]
+
+                st_type = (comp.get("status") or ev.get("status") or {}).get("type", {})
+                st_state = st_type.get("state", "pre")
+                detail = st_type.get("shortDetail") or st_type.get("detail") or ""
+
+                if st_state == "post":
+                    state = "finished"
+                    status_label = "Eindstand"
+                    score = f"{home_obj.get('score', '0')} - {away_obj.get('score', '0')}"
+                elif st_state == "in":
+                    state = "live"
+                    status_label = detail or "Live"
+                    score = f"{home_obj.get('score', '0')} - {away_obj.get('score', '0')}"
+                else:
+                    state = "scheduled"
+                    status_label = ""
+                    score = ""
+
+                key = (date_str, home.lower(), away.lower())
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                all_matches.append({
+                    "date": date_str,
+                    "time": time_str,
+                    "competition": comp_label,
+                    "home": home,
+                    "away": away,
+                    "state": state,
+                    "score": score,
+                    "status_label": status_label,
+                    "ajax": ("ajax" in home.lower() or "ajax" in away.lower()),
+                })
+        except Exception:
+            continue
 
     all_matches.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
     return all_matches
 
 
 # ---------------------------------------------------------
-# 5. AJAX PROGRAMMA (TRANSFERMARKT)
+# 5. AJAX PROGRAMMA (ESPN JSON + FALLBACK)
 # ---------------------------------------------------------
 def scrape_ajax_matches():
-    url = "https://www.transfermarkt.nl/ajax-amsterdam/spielplandatum/verein/610/saison_id/2026"
-    page = fetch_html(url, timeout=12)
     matches = []
-    seen = set()
-
-    nl_months = {
-        "jan": "01", "feb": "02", "mrt": "03", "apr": "04",
-        "mei": "05", "jun": "06", "jul": "07", "aug": "08",
-        "sep": "09", "okt": "10", "nov": "11", "dec": "12",
-    }
-
-    current_comp = "Eredivisie"
-    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", page, re.S | re.I):
-        comp_m = re.search(r'<img[^>]+title=["\']([^"\']+)["\'][^>]*>', tr, re.I)
-        if comp_m and ("eredivisie" in tr.lower() or "beker" in tr.lower() or "league" in tr.lower()):
-            if "<td" in tr and len(re.findall(r"<td\b", tr)) <= 2:
-                current_comp = clean(comp_m.group(1))
-                continue
-
-        txt = clean(tr)
-        m_date = re.search(r"\b(\d{1,2})\s+(jan|feb|mrt|apr|mei|jun|jul|aug|sep|okt|nov|dec)\.?\s+(\d{4})\b", txt, re.I)
-        if not m_date:
-            continue
-
-        day = int(m_date.group(1))
-        mon = nl_months[m_date.group(2).lower()]
-        year = m_date.group(3)
-        iso_date = f"{year}-{mon}-{day:02d}"
-
-        m_time = re.search(r"\b(\d{1,2}:\d{2})\b", txt)
-        kickoff = m_time.group(1) if m_time else ""
-
-        clubs = []
-        for a_m in re.finditer(r'<a[^>]+href=["\'][^"\']*?/spielplan/verein/\d+[^"\']*["\'][^>]*>(.*?)</a>', tr, re.S | re.I):
-            cname = clean(a_m.group(1))
-            if cname and not cname.startswith("(") and cname not in clubs:
-                clubs.append(cname)
-
-        if len(clubs) >= 2:
-            home, away = clubs[0], clubs[1]
-            key = (iso_date, home, away)
-            if key in seen:
-                continue
-            seen.add(key)
-
-            comp_name = current_comp
-            for c_cand in ("VriendenLoterij Eredivisie", "Eredivisie", "Eurojackpot KNVB Beker", "KNVB Beker", "UEFA Conference League", "UEFA Europa League", "UEFA Champions League"):
-                if c_cand.lower() in txt.lower():
-                    comp_name = c_cand
-                    break
-
-            matches.append({
-                "date": iso_date,
-                "time": kickoff,
-                "competition": comp_name,
-                "home": home,
-                "away": away,
-            })
-
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    upcoming = [m for m in matches if m["date"] >= today_str]
-    return upcoming[:14]
-
-
-# ---------------------------------------------------------
-# 6. UEFA CONFERENCE LEAGUE STAND
-# ---------------------------------------------------------
-def scrape_conference_league_stand():
-    url = "https://www.uefa.com/uefaconferenceleague/standings/"
-    rows = []
 
     try:
-        page = fetch_html(url, timeout=10)
-        m_ld = re.search(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I)
-        if m_ld:
-            data = json.loads(m_ld.group(1))
-            if isinstance(data, dict) and "standings" in data:
-                for idx, item in enumerate(data["standings"], 1):
-                    rows.append({
-                        "pos": idx,
-                        "club": item.get("team", {}).get("name", ""),
-                        "played": item.get("played", 0),
-                        "w": item.get("won", 0),
-                        "d": item.get("drawn", 0),
-                        "l": item.get("lost", 0),
-                        "gf": item.get("goalsFor", 0),
-                        "ga": item.get("goalsAgainst", 0),
-                        "gd": item.get("goalDifference", 0),
-                        "pts": item.get("points", 0),
-                        "form": [],
-                    })
+        # ESPN Ajax team-id = 139
+        data = _fetch_json("https://site.api.espn.com/apis/site/v2/sports/soccer/ned.1/teams/139/schedule", timeout=8)
+        for ev in data.get("events", []):
+            comp = (ev.get("competitions") or [{}])[0]
+            competitors = comp.get("competitors") or []
+            if len(competitors) < 2:
+                continue
+            home_obj = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+            away_obj = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+            home = home_obj.get("team", {}).get("shortDisplayName") or home_obj.get("team", {}).get("displayName") or ""
+            away = away_obj.get("team", {}).get("shortDisplayName") or away_obj.get("team", {}).get("displayName") or ""
+
+            raw_date = ev.get("date", "")
+            date_str = raw_date[:10]
+            time_str = ""
+            if "T" in raw_date:
+                try:
+                    dt_utc = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                    dt_nl = dt_utc + timedelta(hours=1)
+                    date_str = dt_nl.strftime("%Y-%m-%d")
+                    time_str = dt_nl.strftime("%H:%M")
+                except Exception:
+                    time_str = raw_date[11:16]
+
+            if date_str >= today_str:
+                league_name = (ev.get("league") or {}).get("name") or "Eredivisie"
+                matches.append({
+                    "date": date_str,
+                    "time": time_str,
+                    "competition": league_name,
+                    "home": home,
+                    "away": away,
+                })
+    except Exception:
+        pass
+
+    matches.sort(key=lambda x: (x["date"], x["time"] or "99:99"))
+    return matches[:14]
+
+
+# ---------------------------------------------------------
+# 6. UEFA CONFERENCE LEAGUE STAND (ESPN JSON + FALLBACK)
+# ---------------------------------------------------------
+def scrape_conference_league_stand():
+    rows = []
+    try:
+        data = _fetch_json("https://site.api.espn.com/apis/v2/sports/soccer/uefa.europa.conf/standings", timeout=8)
+        children = data.get("children") or [data]
+        entries = children[0].get("standings", {}).get("entries", [])
+        for idx, entry in enumerate(entries, 1):
+            team = entry.get("team", {})
+            club = team.get("shortDisplayName") or team.get("displayName") or team.get("name") or ""
+            stats = entry.get("stats", [])
+            pos_str = _espn_stat(stats, "rank")
+            pos = int(pos_str) if pos_str.isdigit() else idx
+            rows.append({
+                "pos": pos,
+                "club": club,
+                "played": int(_espn_stat(stats, "gamesPlayed") or 0),
+                "w": int(_espn_stat(stats, "wins") or 0),
+                "d": int(_espn_stat(stats, "ties") or 0),
+                "l": int(_espn_stat(stats, "losses") or 0),
+                "gf": int(_espn_stat(stats, "pointsFor") or 0),
+                "ga": int(_espn_stat(stats, "pointsAgainst") or 0),
+                "gd": _espn_stat(stats, "pointDifferential"),
+                "pts": int(_espn_stat(stats, "points") or 0),
+                "form": [],
+            })
     except Exception:
         pass
 
     if rows:
-        return rows
+        rows.sort(key=lambda r: r["pos"])
+        return rows[:36]
 
     try:
         tm_url = "https://www.transfermarkt.nl/uefa-conference-league/tabelle/pokalwettbewerb/UCOL/saison_id/2026"
@@ -963,6 +988,7 @@ def scrape_conference_league_stand():
     except Exception:
         pass
 
+    rows.sort(key=lambda r: r["pos"])
     return rows[:36]
 
 

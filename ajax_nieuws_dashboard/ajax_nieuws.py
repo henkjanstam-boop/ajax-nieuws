@@ -14,7 +14,7 @@ from flask import Flask, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder=".", static_url_path="")
 
-VERSION = "v3.18"
+VERSION = "v3.19"
 BOOT_TIME = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 HEADERS = {
@@ -137,12 +137,14 @@ def _parse_rss_items(xml_text, default_source):
         m_title = re.search(r"<title\b[^>]*>(.*?)</title>", block, re.S | re.I)
         m_link = re.search(r"<link\b[^>]*>(.*?)</link>", block, re.S | re.I)
         m_desc = re.search(r"<description\b[^>]*>(.*?)</description>", block, re.S | re.I)
+        m_content = re.search(r"<content:encoded\b[^>]*>(.*?)</content:encoded>", block, re.S | re.I)
         m_date = re.search(r"<pubDate\b[^>]*>(.*?)</pubDate>", block, re.S | re.I)
         m_src = re.search(r"<source\b[^>]*>(.*?)</source>", block, re.S | re.I)
 
         raw_title = clean(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m_title.group(1), flags=re.S)) if m_title else ""
         link = clean(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m_link.group(1), flags=re.S)) if m_link else ""
         desc = clean(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m_desc.group(1), flags=re.S)) if m_desc else ""
+        full_content = clean(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m_content.group(1), flags=re.S)) if m_content else ""
         pub = clean(m_date.group(1)) if m_date else ""
         src = clean(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m_src.group(1), flags=re.S)) if m_src else default_source
 
@@ -160,19 +162,24 @@ def _parse_rss_items(xml_text, default_source):
             m_img = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', m_desc.group(1), re.I)
             if m_img:
                 img = htmlmod.unescape(m_img.group(1)).strip()
+        if not img and m_content:
+            m_img2 = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', m_content.group(1), re.I)
+            if m_img2:
+                img = htmlmod.unescape(m_img2.group(1)).strip()
 
         time_str = ""
         m_tm = re.search(r"\b(\d{2}:\d{2}):\d{2}\b", pub)
         if m_tm:
             time_str = m_tm.group(1)
 
-        if raw_title and link and is_ajax_related(raw_title, desc):
+        rich_summary = full_content if len(full_content) > len(desc) else desc
+        if raw_title and link and is_ajax_related(raw_title, rich_summary):
             items.append({
                 "title": raw_title,
                 "url": link,
                 "source": src or default_source,
                 "time": time_str or "Vandaag",
-                "summary": desc[:260],
+                "summary": rich_summary[:3000],
                 "image": img,
                 "category": "nieuws",
             })
@@ -180,7 +187,7 @@ def _parse_rss_items(xml_text, default_source):
 
 
 # ---------------------------------------------------------
-# 1. NIEUWS UIT MEERDERE BRONNEN (Headliner + RSS feeds)
+# 1. NIEUWS UIT MEERDERE BRONNEN (Directe RSS + Headliner)
 # ---------------------------------------------------------
 def _scrape_headliner():
     url = "https://ajax.headliner.nl/"
@@ -264,17 +271,18 @@ def scrape_all_news():
     hl_items = []
     rss_items = []
     try:
-        hl_items = _scrape_headliner()
+        rss_items = _scrape_rss_sources()
     except Exception:
         pass
     try:
-        rss_items = _scrape_rss_sources()
+        hl_items = _scrape_headliner()
     except Exception:
         pass
 
     merged = []
     seen_titles = set()
-    for item in hl_items + rss_items:
+    # Directe RSS-feeds eerst (bevatten de directe URL + volledige <content:encoded> tekst)
+    for item in rss_items + hl_items:
         norm_t = re.sub(r"[^a-z0-9]", "", item["title"].lower())[:55]
         if not norm_t or norm_t in seen_titles:
             continue
@@ -372,7 +380,6 @@ def _extract_article_body(url):
                     img = cand
                     break
 
-        # Verzamel inhoud uit JSON-LD articleBody, meta description én <p>-tags
         chunks = []
         m_ld = re.search(r'"articleBody"\s*:\s*"([^"]{80,})"', page)
         if m_ld:
@@ -447,7 +454,9 @@ def _call_gemini_editorial_batch(clusters_with_bodies, api_key):
         "Verzin NOOIT details die niet in de bron staan.\n"
         "3. GEEN HERHALING: De samenvatting en de eerste alinea mogen niet simpelweg de kop herhalen, maar moeten direct de inhoud en details geven.\n"
         "4. LENGTE NAAR INHOUD: Bevat de brontekst veel details? Schrijf dan 2 strakke alinea's (gescheiden door \\n\\n). "
-        "Is er weinig tekst beschikbaar? Schrijf dan 1 korte, krachtige alinea van 2 tot 4 zinnen en blaas het NIET kunstmatig op.\n\n"
+        "Is er weinig tekst beschikbaar? Schrijf dan 1 korte, krachtige alinea van 2 tot 4 zinnen en blaas het NIET kunstmatig op.\n"
+        "5. GEEN LEGE HULZEN: Als bij een onderwerp alleen een cliffhanger-kop staat (zoals '...in de 94ste minuut') en de brontekst bevat geen inhoudelijke uitleg over wat er gebeurde, "
+        "SLA DAT ONDERWERP DAN OVER in de JSON-uitvoer in plaats van er een vaag verhaal omheen te verzinnen.\n\n"
         "Geef UITSLUITEND geldig JSON terug in deze exacte vorm:\n"
         '{"articles": [{"topic": 1, "headline": "Scherpe, feitelijke kop (max 90 tekens)", '
         '"summary": "Kern van het nieuws in 1 à 2 concrete zinnen zonder de kop te herhalen.", '
@@ -562,13 +571,15 @@ def _enrich_and_store_articles(force=False):
                 body_txt, resolved_url, scraped_img = _extract_article_body(s["url"])
                 if scraped_img and not best_img:
                     best_img = scraped_img
+                rss_sum = s.get("summary", "")
+                combined_body = body_txt if len(body_txt) >= len(rss_sum) else rss_sum
                 enriched_sources.append({
                     "source": s["source"],
                     "title": s["title"],
                     "url": resolved_url or s["url"],
                     "time": s["time"],
-                    "summary": s.get("summary", ""),
-                    "body": body_txt
+                    "summary": rss_sum,
+                    "body": combined_body
                 })
             prepared.append({
                 "aid": aid,
